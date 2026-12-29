@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mnemos</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <h1>Mnemos</h1>
+          <p>Local chat with memory</p>
+        </div>
+        <button id="newChatBtn" class="primary" type="button">New chat</button>
+        <section class="privacy-panel" id="privacyPanel" aria-label="Privacy">
+          <div class="privacy-heading">
+            <h2>Privacy</h2>
+            <span id="privacyBadge" class="privacy-badge">Checking encryption…</span>
+          </div>
+          <p id="privacyDetail" class="privacy-detail">AES-256-GCM at rest. Master key protected with Windows DPAPI.</p>
+          <div class="privacy-actions">
+            <button id="exportBtn" class="ghost" type="button">Export JSON</button>
+            <button id="wipeBtn" class="danger" type="button">Wipe all data</button>
+          </div>
+          <div id="wipeConfirm" class="wipe-confirm hidden">
+            <p>This permanently deletes every memory, document, and chat on this PC. Type WIPE to confirm.</p>
+            <input id="wipeConfirmInput" type="text" autocomplete="off" spellcheck="false" placeholder="Type WIPE" />
+            <div class="privacy-actions">
+              <button id="wipeConfirmBtn" class="danger" type="button" disabled>Confirm wipe</button>
+              <button id="wipeCancelBtn" class="ghost" type="button">Cancel</button>
+            </div>
+          </div>
+        </section>
+        <div class="section-label">Chats</div>
+        <ul id="conversationList" class="conversation-list"></ul>
+        <div class="model-pill" id="modelPill">qwen2.5:7b</div>
+      </aside>
+
+      <main class="chat">
+        <div id="banner" class="banner hidden" role="alert"></div>
+        <header class="chat-header">
+          <h2 id="chatTitle">New chat</h2>
+          <span id="statusText" class="status">Checking Ollama…</span>
+        </header>
+        <div id="messages" class="messages" aria-live="polite"></div>
+        <form id="composer" class="composer">
+          <textarea
+            id="input"
+            rows="2"
+            placeholder="Write a message, or attach a document for Mnemos to read."
+          ></textarea>
+          <div class="composer-actions">
+            <label class="attach-control" for="chatAttachFile">
+              Attach
+              <input
+                id="chatAttachFile"
+                type="file"
+                accept=".md,.txt,.pdf,text/markdown,text/plain,application/pdf"
+              />
+            </label>
+            <button id="sendBtn" class="primary" type="submit">Send</button>
+          </div>
+          <div id="chatAttachStatus" class="attach-status hidden">
+            <span id="chatAttachName"></span>
+            <button id="clearChatAttachBtn" class="ghost" type="button">Remove</button>
+          </div>
+        </form>
+      </main>
+
+      <aside class="memories">
+        <div class="panel-tabs" role="tablist" aria-label="Library">
+          <button id="memoriesTabBtn" class="panel-tab active" type="button" role="tab" aria-selected="true">Memories</button>
+          <button id="documentsTabBtn" class="panel-tab" type="button" role="tab" aria-selected="false">Documents</button>
+          <button id="evalsTabBtn" class="panel-tab" type="button" role="tab" aria-selected="false">Evals</button>
+        </div>
+        <section id="memoriesPanel" class="library-panel">
+        <div class="memories-header">
+          <h2>Memories</h2>
+          <p>SQLite store with recall, decay, and embeddings</p>
+        </div>
+        <ul id="memoryList" class="memory-list"></ul>
+        <section id="memoryEditor" class="memory-editor hidden" aria-live="polite">
+          <h3>Memory editor</h3>
+          <dl id="memoryFields" class="memory-fields"></dl>
+          <label>
+            Text
+            <textarea id="editText" rows="3"></textarea>
+          </label>
+          <label>
+            Type
+            <select id="editType">
+              <option value="factual">factual</option>
+              <option value="preference">preference</option>
+              <option value="episodic">episodic</option>
+            </select>
+          </label>
+          <label>
+            Tags
+            <input id="editTags" type="text" />
+          </label>
+          <label>
+            Base importance
+            <input id="editImportance" type="number" min="0" max="1" step="0.01" />
+          </label>
+          <div class="editor-actions">
+            <button id="saveMemoryBtn" class="primary" type="button">Save correction</button>
+            <button id="closeEditorBtn" class="ghost" type="button">Close</button>
+          </div>
+        </section>
+        </section>
+        <section id="documentsPanel" class="library-panel hidden">
+          <div class="memories-header">
+            <h2>Documents</h2>
+            <p>Stored notes for listing, inspecting, and deleting. Attach documents in chat to ingest them.</p>
+          </div>
+          <form id="documentUpload" class="document-upload">
+            <input id="documentFile" type="file" accept=".md,.txt,.pdf,text/markdown,text/plain,application/pdf" />
+            <button id="uploadDocumentBtn" class="primary" type="submit">Upload</button>
+          </form>
+          <p id="documentHint" class="memory-meta">.md and .txt up to 2 MB. PDF up to 8 MB. Encrypted at rest.</p>
+          <ul id="documentList" class="memory-list"></ul>
+          <section id="documentInspector" class="memory-editor hidden" aria-live="polite">
+            <h3>Document chunks</h3>
+            <dl id="documentFields" class="memory-fields"></dl>
+            <ul id="chunkList" class="chunk-list"></ul>
+            <div class="editor-actions">
+              <button id="closeDocumentBtn" class="ghost" type="button">Close</button>
+            </div>
+          </section>
+        </section>
+        <section id="evalsPanel" class="library-panel hidden">
+          <div class="memories-header">
+            <h2>Evals</h2>
+            <p>Retrieval and groundedness benchmark on synthetic fixtures</p>
+          </div>
+          <div class="eval-actions">
+            <button id="runRetrievalEvalBtn" class="ghost" type="button">Run retrieval</button>
+            <button id="runFullEvalBtn" class="primary" type="button">Run full benchmark</button>
+          </div>
+          <p id="evalStatus" class="memory-meta">No eval report yet. Runs use an isolated temporary directory.</p>
+          <div id="evalScores" class="eval-scores"></div>
+          <div id="evalCategories" class="eval-categories"></div>
+          <ul id="evalCaseList" class="memory-list"></ul>
+        </section>
+      </aside>
+    </div>
+    <script src="/app.js"></script>
+  </body>
+</html>

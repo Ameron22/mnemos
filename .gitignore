@@ -1,0 +1,15 @@
+data/
+Pdfs_To_Test/
+*.db
+*.db-*
+*.dpapi
+*.key
+store.json
+store.json.*
+node_modules/
+.env
+.env.*
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

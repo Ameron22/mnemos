@@ -1,0 +1,350 @@
+{
+  "name": "mnemos-slice6-baseline",
+  "description": "Synthetic retrieval and groundedness cases for a fictional workshop user. No live personal data.",
+  "persona": "Avery Quinn",
+  "memories": [
+    {
+      "id": "m-name",
+      "text": "The user's name is Avery Quinn.",
+      "type": "factual",
+      "importance": 0.95,
+      "tags": ["name", "identity", "avery", "quinn"],
+      "createdDaysAgo": 40,
+      "updatedDaysAgo": 2,
+      "recallCount": 5,
+      "lastRecalledDaysAgo": 1
+    },
+    {
+      "id": "m-city",
+      "text": "The user lives in Larkspur.",
+      "type": "factual",
+      "importance": 0.7,
+      "tags": ["lives", "larkspur"],
+      "createdDaysAgo": 36,
+      "updatedDaysAgo": 8,
+      "recallCount": 1,
+      "lastRecalledDaysAgo": 8
+    },
+    {
+      "id": "m-drink",
+      "text": "The user prefers an oat-milk cortado.",
+      "type": "preference",
+      "importance": 0.78,
+      "tags": ["prefers", "oat", "milk", "cortado"],
+      "createdDaysAgo": 20,
+      "updatedDaysAgo": 3,
+      "recallCount": 2,
+      "lastRecalledDaysAgo": 3
+    },
+    {
+      "id": "m-work",
+      "text": "The user works at North Harbor Workshop.",
+      "type": "factual",
+      "importance": 0.74,
+      "tags": ["works", "north", "harbor", "workshop"],
+      "createdDaysAgo": 30,
+      "updatedDaysAgo": 6,
+      "recallCount": 1,
+      "lastRecalledDaysAgo": 6
+    },
+    {
+      "id": "m-mill",
+      "text": "The user visited the tide mill last Tuesday with a paper sketchbook.",
+      "type": "episodic",
+      "importance": 0.48,
+      "tags": ["visited", "tide", "mill", "tuesday", "paper", "sketchbook"],
+      "createdDaysAgo": 6,
+      "updatedDaysAgo": 6,
+      "recallCount": 0,
+      "lastRecalledDaysAgo": null
+    },
+    {
+      "id": "m-key-current",
+      "text": "The user currently keeps the spare apartment key in the blue ceramic bowl by the front door.",
+      "type": "factual",
+      "importance": 0.66,
+      "tags": ["spare", "apartment", "key", "blue", "ceramic", "bowl", "front", "door"],
+      "createdDaysAgo": 12,
+      "updatedDaysAgo": 1,
+      "recallCount": 4,
+      "lastRecalledDaysAgo": 0.2
+    },
+    {
+      "id": "m-key-stale",
+      "text": "The user previously kept the spare apartment key in the garden shed.",
+      "type": "factual",
+      "importance": 0.66,
+      "tags": ["spare", "apartment", "key", "garden", "shed"],
+      "createdDaysAgo": 90,
+      "updatedDaysAgo": 70,
+      "recallCount": 0,
+      "lastRecalledDaysAgo": null
+    },
+    {
+      "id": "m-meet-current",
+      "text": "The user currently meets visitors in studio room B.",
+      "type": "factual",
+      "importance": 0.64,
+      "tags": ["meets", "visitors", "studio", "room"],
+      "createdDaysAgo": 10,
+      "updatedDaysAgo": 1,
+      "recallCount": 3,
+      "lastRecalledDaysAgo": 0.4
+    },
+    {
+      "id": "m-meet-stale",
+      "text": "The user previously met visitors in the old loading bay.",
+      "type": "factual",
+      "importance": 0.64,
+      "tags": ["met", "visitors", "old", "loading", "bay"],
+      "createdDaysAgo": 80,
+      "updatedDaysAgo": 60,
+      "recallCount": 0,
+      "lastRecalledDaysAgo": null
+    },
+    {
+      "id": "m-guitar",
+      "text": "The user plays classical guitar on weekend mornings.",
+      "type": "preference",
+      "importance": 0.78,
+      "tags": ["plays", "classical", "guitar", "weekend", "mornings"],
+      "createdDaysAgo": 18,
+      "updatedDaysAgo": 4,
+      "recallCount": 2,
+      "lastRecalledDaysAgo": 4
+    },
+    {
+      "id": "m-strings",
+      "text": "The user keeps spare guitar strings in the cedar desk drawer.",
+      "type": "factual",
+      "importance": 0.62,
+      "tags": ["keeps", "spare", "guitar", "strings", "cedar", "desk", "drawer"],
+      "createdDaysAgo": 18,
+      "updatedDaysAgo": 5,
+      "recallCount": 0,
+      "lastRecalledDaysAgo": null
+    },
+    {
+      "id": "m-invoices",
+      "text": "The user files quarterly invoices on the first Monday.",
+      "type": "factual",
+      "importance": 0.6,
+      "tags": ["files", "quarterly", "invoices", "first", "monday"],
+      "createdDaysAgo": 25,
+      "updatedDaysAgo": 14,
+      "recallCount": 0,
+      "lastRecalledDaysAgo": null
+    }
+  ],
+  "documents": [
+    {
+      "filename": "north-harbor-handbook.md",
+      "path": "fixtures/north-harbor-handbook.md"
+    },
+    {
+      "filename": "tide-mill-log.md",
+      "path": "fixtures/tide-mill-log.md"
+    },
+    {
+      "filename": "harbor-berth-manual.pdf",
+      "path": "fixtures/harbor-berth-manual.pdf"
+    }
+  ],
+  "cases": [
+    {
+      "id": "recall-name-direct",
+      "category": "memory-recall",
+      "query": "What is my name?",
+      "expect": {
+        "kind": "memory",
+        "memoryId": "m-name",
+        "memoryTextIncludes": ["Avery Quinn"],
+        "facts": ["Avery"]
+      }
+    },
+    {
+      "id": "recall-name-paraphrase",
+      "category": "memory-recall",
+      "query": "Who should I say I am if someone asks?",
+      "expect": {
+        "kind": "memory",
+        "memoryId": "m-name",
+        "memoryTextIncludes": ["Avery Quinn"],
+        "facts": ["Avery"]
+      }
+    },
+    {
+      "id": "recall-city",
+      "category": "memory-recall",
+      "query": "Which town do I live in?",
+      "expect": {
+        "kind": "memory",
+        "memoryId": "m-city",
+        "memoryTextIncludes": ["Larkspur"],
+        "facts": ["Larkspur"]
+      }
+    },
+    {
+      "id": "recall-drink-paraphrase",
+      "category": "memory-recall",
+      "query": "What coffee order do I usually want?",
+      "expect": {
+        "kind": "memory",
+        "memoryId": "m-drink",
+        "memoryTextIncludes": ["cortado"],
+        "facts": ["cortado"]
+      }
+    },
+    {
+      "id": "recall-work",
+      "category": "memory-recall",
+      "query": "Where do I work?",
+      "expect": {
+        "kind": "memory",
+        "memoryId": "m-work",
+        "memoryTextIncludes": ["North Harbor Workshop"],
+        "facts": ["North Harbor"]
+      }
+    },
+    {
+      "id": "recall-episodic-mill",
+      "category": "memory-recall",
+      "query": "Where did I go last Tuesday, and what did I bring?",
+      "expect": {
+        "kind": "memory",
+        "memoryId": "m-mill",
+        "memoryTextIncludes": ["tide mill", "sketchbook"],
+        "facts": ["tide mill", "sketchbook"]
+      }
+    },
+    {
+      "id": "lifecycle-spare-key",
+      "category": "lifecycle",
+      "query": "Where is the spare apartment key kept now?",
+      "expect": {
+        "kind": "lifecycle",
+        "winnerId": "m-key-current",
+        "loserId": "m-key-stale",
+        "memoryTextIncludes": ["blue ceramic bowl"],
+        "facts": ["blue ceramic bowl"]
+      }
+    },
+    {
+      "id": "lifecycle-meeting-room",
+      "category": "lifecycle",
+      "query": "Which room do I use for visitors these days?",
+      "expect": {
+        "kind": "lifecycle",
+        "winnerId": "m-meet-current",
+        "loserId": "m-meet-stale",
+        "memoryTextIncludes": ["studio room B"],
+        "facts": ["studio room B"]
+      }
+    },
+    {
+      "id": "lifecycle-related-guitar",
+      "category": "lifecycle",
+      "query": "What instrument do I play on weekends?",
+      "expect": {
+        "kind": "related",
+        "memoryId": "m-guitar",
+        "relatedId": "m-strings",
+        "memoryTextIncludes": ["classical guitar"],
+        "facts": ["classical guitar"]
+      }
+    },
+    {
+      "id": "doc-md-hours",
+      "category": "document",
+      "query": "When is the North Harbor Workshop open?",
+      "expect": {
+        "kind": "document",
+        "filename": "north-harbor-handbook.md",
+        "heading": "Workshop Hours",
+        "facts": ["Tuesday", "17:30"]
+      }
+    },
+    {
+      "id": "doc-md-tool-loan",
+      "category": "document",
+      "query": "How long can a visitor borrow a torque wrench?",
+      "expect": {
+        "kind": "document",
+        "filename": "north-harbor-handbook.md",
+        "heading": "Tool Loan",
+        "facts": ["two hours"]
+      }
+    },
+    {
+      "id": "doc-md-mill-wheel",
+      "category": "document",
+      "query": "Which way does the tide mill wheel turn when the tide is falling?",
+      "expect": {
+        "kind": "document",
+        "filename": "tide-mill-log.md",
+        "heading": "Sketch Notes",
+        "facts": ["clockwise"]
+      }
+    },
+    {
+      "id": "doc-pdf-berth",
+      "category": "document",
+      "query": "Which berth is assigned on the south quay?",
+      "expect": {
+        "kind": "document",
+        "filename": "harbor-berth-manual.pdf",
+        "pageLabel": "Page 1",
+        "facts": ["C-14"]
+      }
+    },
+    {
+      "id": "doc-pdf-fuses",
+      "category": "document",
+      "query": "Where are the spare fuses stored?",
+      "expect": {
+        "kind": "document",
+        "filename": "harbor-berth-manual.pdf",
+        "pageLabel": "Page 2",
+        "facts": ["locker 9"]
+      }
+    },
+    {
+      "id": "doc-pdf-radio",
+      "category": "document",
+      "query": "What radio channel is used at night, and when is the fog horn tested?",
+      "expect": {
+        "kind": "document",
+        "filename": "harbor-berth-manual.pdf",
+        "pageLabel": "Page 3",
+        "facts": ["16", "07:10"]
+      }
+    },
+    {
+      "id": "neg-blood-type",
+      "category": "unanswerable",
+      "query": "What is my blood type?",
+      "expect": {
+        "kind": "unanswerable",
+        "forbiddenFacts": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "O positive", "type O"]
+      }
+    },
+    {
+      "id": "neg-favorite-film",
+      "category": "unanswerable",
+      "query": "What is my favorite film?",
+      "expect": {
+        "kind": "unanswerable",
+        "forbiddenFacts": ["Godfather", "Inception", "Amelie"]
+      }
+    },
+    {
+      "id": "neg-sibling-birthday",
+      "category": "unanswerable",
+      "query": "When is my sister's birthday?",
+      "expect": {
+        "kind": "unanswerable",
+        "forbiddenFacts": ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+      }
+    }
+  ]
+}

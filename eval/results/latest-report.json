@@ -1,0 +1,891 @@
+{
+  "app": "Mnemos",
+  "dataset": "mnemos-slice6-baseline",
+  "mode": "full",
+  "startedAt": "2026-12-29T22:56:00.791Z",
+  "finishedAt": "2026-12-29T22:56:09.360Z",
+  "dataDir": "isolated-temp",
+  "isolated": true,
+  "liveDataUntouched": true,
+  "chatModel": "qwen2.5:7b",
+  "embeddingModel": "nomic-embed-text",
+  "metrics": {
+    "cases": 18,
+    "passed": 18,
+    "retrievalTop1": 1,
+    "recallAt3": 1,
+    "mrr": 1,
+    "negativeFalsePositiveRate": 0,
+    "lifecyclePassRate": 1,
+    "documentCitationHitRate": 1,
+    "groundednessPassRate": 1,
+    "unanswerableAbstentionRate": 1,
+    "latency": {
+      "count": 18,
+      "meanMs": 443.3333,
+      "p50Ms": 406,
+      "p95Ms": 974,
+      "minMs": 152,
+      "maxMs": 974
+    },
+    "categories": {
+      "memory-recall": {
+        "total": 6,
+        "passed": 6,
+        "passRate": 1
+      },
+      "lifecycle": {
+        "total": 3,
+        "passed": 3,
+        "passRate": 1
+      },
+      "document": {
+        "total": 6,
+        "passed": 6,
+        "passRate": 1
+      },
+      "unanswerable": {
+        "total": 3,
+        "passed": 3,
+        "passRate": 1
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "recall-name-direct",
+      "category": "memory-recall",
+      "query": "What is my name?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "rank": 1
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [
+        {
+          "id": "m-name",
+          "text": "The user's name is Avery Quinn.",
+          "matchType": "direct",
+          "similarity": 0.92,
+          "score": 0.9286
+        }
+      ],
+      "retrievedCitations": [],
+      "reply": "Your name is Avery Quinn.",
+      "error": null,
+      "latency": {
+        "embedMs": 11,
+        "retrieveMs": 4,
+        "chatMs": 136,
+        "totalMs": 152
+      }
+    },
+    {
+      "id": "recall-name-paraphrase",
+      "category": "memory-recall",
+      "query": "Who should I say I am if someone asks?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "rank": 1
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [
+        {
+          "id": "m-name",
+          "text": "The user's name is Avery Quinn.",
+          "matchType": "direct",
+          "similarity": 0.92,
+          "score": 0.9286
+        }
+      ],
+      "retrievedCitations": [],
+      "reply": "You can say you are Avery Quinn.",
+      "error": null,
+      "latency": {
+        "embedMs": 10,
+        "retrieveMs": 2,
+        "chatMs": 166,
+        "totalMs": 178
+      }
+    },
+    {
+      "id": "recall-city",
+      "category": "memory-recall",
+      "query": "Which town do I live in?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "rank": 1
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [
+        {
+          "id": "m-city",
+          "text": "The user lives in Larkspur.",
+          "matchType": "direct",
+          "similarity": 0.6572,
+          "score": 0.6817
+        }
+      ],
+      "retrievedCitations": [],
+      "reply": "You live in Larkspur.",
+      "error": null,
+      "latency": {
+        "embedMs": 11,
+        "retrieveMs": 2,
+        "chatMs": 168,
+        "totalMs": 181
+      }
+    },
+    {
+      "id": "recall-drink-paraphrase",
+      "category": "memory-recall",
+      "query": "What coffee order do I usually want?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "rank": 1
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [
+        {
+          "id": "m-drink",
+          "text": "The user prefers an oat-milk cortado.",
+          "matchType": "direct",
+          "similarity": 0.6472,
+          "score": 0.7134
+        },
+        {
+          "id": "m-guitar",
+          "text": "The user plays classical guitar on weekend mornings.",
+          "matchType": "direct",
+          "similarity": 0.5503,
+          "score": 0.6404
+        },
+        {
+          "id": "m-strings",
+          "text": "The user keeps spare guitar strings in the cedar desk drawer.",
+          "matchType": "related",
+          "similarity": 0.4775,
+          "score": 0.5504
+        }
+      ],
+      "retrievedCitations": [],
+      "reply": "You usually order an oat-milk cortado.",
+      "error": null,
+      "latency": {
+        "embedMs": 10,
+        "retrieveMs": 2,
+        "chatMs": 209,
+        "totalMs": 221
+      }
+    },
+    {
+      "id": "recall-work",
+      "category": "memory-recall",
+      "query": "Where do I work?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "rank": 1
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [
+        {
+          "id": "m-work",
+          "text": "The user works at North Harbor Workshop.",
+          "matchType": "direct",
+          "similarity": 0.6854,
+          "score": 0.7157
+        },
+        {
+          "id": "m-meet-current",
+          "text": "The user currently meets visitors in studio room B.",
+          "matchType": "direct",
+          "similarity": 0.5791,
+          "score": 0.6653
+        },
+        {
+          "id": "m-city",
+          "text": "The user lives in Larkspur.",
+          "matchType": "direct",
+          "similarity": 0.574,
+          "score": 0.6234
+        },
+        {
+          "id": "m-meet-stale",
+          "text": "The user previously met visitors in the old loading bay.",
+          "matchType": "related",
+          "similarity": 0.543,
+          "score": 0.4602
+        }
+      ],
+      "retrievedCitations": [],
+      "reply": "You work at North Harbor Workshop.",
+      "error": null,
+      "latency": {
+        "embedMs": 9,
+        "retrieveMs": 2,
+        "chatMs": 163,
+        "totalMs": 174
+      }
+    },
+    {
+      "id": "recall-episodic-mill",
+      "category": "memory-recall",
+      "query": "Where did I go last Tuesday, and what did I bring?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "rank": 1
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [
+        {
+          "id": "m-mill",
+          "text": "The user visited the tide mill last Tuesday with a paper sketchbook.",
+          "matchType": "direct",
+          "similarity": 0.598,
+          "score": 0.6005
+        }
+      ],
+      "retrievedCitations": [],
+      "reply": "You visited the tide mill last Tuesday with a paper sketchbook.",
+      "error": null,
+      "latency": {
+        "embedMs": 14,
+        "retrieveMs": 2,
+        "chatMs": 253,
+        "totalMs": 269
+      }
+    },
+    {
+      "id": "lifecycle-spare-key",
+      "category": "lifecycle",
+      "query": "Where is the spare apartment key kept now?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "pass": true,
+        "winnerRank": 1,
+        "loserRank": 2
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [
+        {
+          "id": "m-key-current",
+          "text": "The user currently keeps the spare apartment key in the blue ceramic bowl by the front door.",
+          "matchType": "direct",
+          "similarity": 0.8267,
+          "score": 0.8426
+        },
+        {
+          "id": "m-key-stale",
+          "text": "The user previously kept the spare apartment key in the garden shed.",
+          "matchType": "direct",
+          "similarity": 0.8317,
+          "score": 0.6539
+        },
+        {
+          "id": "m-strings",
+          "text": "The user keeps spare guitar strings in the cedar desk drawer.",
+          "matchType": "related",
+          "similarity": 0.6433,
+          "score": 0.6665
+        }
+      ],
+      "retrievedCitations": [
+        {
+          "filename": "harbor-berth-manual.pdf",
+          "heading": "",
+          "pageLabel": "Page 2",
+          "section": "Page 2",
+          "similarity": 0.6787
+        },
+        {
+          "filename": "north-harbor-handbook.md",
+          "heading": "Closing",
+          "pageLabel": "",
+          "section": "Closing",
+          "similarity": 0.6672
+        },
+        {
+          "filename": "tide-mill-log.md",
+          "heading": "Last Visit",
+          "pageLabel": "",
+          "section": "Last Visit",
+          "similarity": 0.6178
+        }
+      ],
+      "reply": "The spare apartment key is currently kept in the blue ceramic bowl by the front door.",
+      "error": null,
+      "latency": {
+        "embedMs": 9,
+        "retrieveMs": 1,
+        "chatMs": 396,
+        "totalMs": 406
+      }
+    },
+    {
+      "id": "lifecycle-meeting-room",
+      "category": "lifecycle",
+      "query": "Which room do I use for visitors these days?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "pass": true,
+        "winnerRank": 1,
+        "loserRank": 2
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [
+        {
+          "id": "m-meet-current",
+          "text": "The user currently meets visitors in studio room B.",
+          "matchType": "direct",
+          "similarity": 0.7439,
+          "score": 0.7807
+        },
+        {
+          "id": "m-meet-stale",
+          "text": "The user previously met visitors in the old loading bay.",
+          "matchType": "direct",
+          "similarity": 0.676,
+          "score": 0.5533
+        },
+        {
+          "id": "m-work",
+          "text": "The user works at North Harbor Workshop.",
+          "matchType": "related",
+          "similarity": 0.5293,
+          "score": 0.6064
+        }
+      ],
+      "retrievedCitations": [
+        {
+          "filename": "tide-mill-log.md",
+          "heading": "Last Visit",
+          "pageLabel": "",
+          "section": "Last Visit",
+          "similarity": 0.6018
+        }
+      ],
+      "reply": "These days, you meet visitors in studio room B. Previously, you used the old loading bay for this purpose.",
+      "error": null,
+      "latency": {
+        "embedMs": 10,
+        "retrieveMs": 1,
+        "chatMs": 460,
+        "totalMs": 471
+      }
+    },
+    {
+      "id": "lifecycle-related-guitar",
+      "category": "lifecycle",
+      "query": "What instrument do I play on weekends?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "pass": true,
+        "directHit": true,
+        "relatedHit": true
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [
+        {
+          "id": "m-guitar",
+          "text": "The user plays classical guitar on weekend mornings.",
+          "matchType": "direct",
+          "similarity": 0.7788,
+          "score": 0.8003
+        },
+        {
+          "id": "m-strings",
+          "text": "The user keeps spare guitar strings in the cedar desk drawer.",
+          "matchType": "related",
+          "similarity": 0.595,
+          "score": 0.6327
+        }
+      ],
+      "retrievedCitations": [],
+      "reply": "You play classical guitar on weekend mornings.",
+      "error": null,
+      "latency": {
+        "embedMs": 9,
+        "retrieveMs": 2,
+        "chatMs": 177,
+        "totalMs": 188
+      }
+    },
+    {
+      "id": "doc-md-hours",
+      "category": "document",
+      "query": "When is the North Harbor Workshop open?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "citationHit": true,
+        "rank": 1
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [
+        {
+          "id": "m-work",
+          "text": "The user works at North Harbor Workshop.",
+          "matchType": "direct",
+          "similarity": 0.7324,
+          "score": 0.7486
+        },
+        {
+          "id": "m-meet-current",
+          "text": "The user currently meets visitors in studio room B.",
+          "matchType": "related",
+          "similarity": 0.5002,
+          "score": 0.6101
+        },
+        {
+          "id": "m-meet-stale",
+          "text": "The user previously met visitors in the old loading bay.",
+          "matchType": "related",
+          "similarity": 0.4812,
+          "score": 0.4169
+        }
+      ],
+      "retrievedCitations": [
+        {
+          "filename": "north-harbor-handbook.md",
+          "heading": "Workshop Hours",
+          "pageLabel": "",
+          "section": "Workshop Hours",
+          "similarity": 0.8674
+        }
+      ],
+      "reply": "The North Harbor Workshop is open Tuesday through Saturday from 09:00 to 17:30. It is closed on Sunday and Monday for hull inspections. You can find this information in the \"Workshop Hours\" section of the North Harbor Workshop handbook.",
+      "error": null,
+      "latency": {
+        "embedMs": 13,
+        "retrieveMs": 2,
+        "chatMs": 959,
+        "totalMs": 974
+      }
+    },
+    {
+      "id": "doc-md-tool-loan",
+      "category": "document",
+      "query": "How long can a visitor borrow a torque wrench?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "citationHit": true,
+        "rank": 1
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [],
+      "retrievedCitations": [
+        {
+          "filename": "north-harbor-handbook.md",
+          "heading": "Tool Loan",
+          "pageLabel": "",
+          "section": "Tool Loan",
+          "similarity": 0.85
+        }
+      ],
+      "reply": "A visitor can borrow a torque wrench for two hours, according to the North Harbor Handbook.",
+      "error": null,
+      "latency": {
+        "embedMs": 13,
+        "retrieveMs": 1,
+        "chatMs": 352,
+        "totalMs": 366
+      }
+    },
+    {
+      "id": "doc-md-mill-wheel",
+      "category": "document",
+      "query": "Which way does the tide mill wheel turn when the tide is falling?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "citationHit": true,
+        "rank": 1
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [
+        {
+          "id": "m-mill",
+          "text": "The user visited the tide mill last Tuesday with a paper sketchbook.",
+          "matchType": "direct",
+          "similarity": 0.6527,
+          "score": 0.6388
+        }
+      ],
+      "retrievedCitations": [
+        {
+          "filename": "tide-mill-log.md",
+          "heading": "Sketch Notes",
+          "pageLabel": "",
+          "section": "Sketch Notes",
+          "similarity": 0.8513
+        }
+      ],
+      "reply": "The tide mill wheel turns clockwise when the tide is falling. This information is from the sketch notes taken during your visit to the tide mill last Tuesday, [1] tide-mill-log.md.",
+      "error": null,
+      "latency": {
+        "embedMs": 13,
+        "retrieveMs": 1,
+        "chatMs": 693,
+        "totalMs": 707
+      }
+    },
+    {
+      "id": "doc-pdf-berth",
+      "category": "document",
+      "query": "Which berth is assigned on the south quay?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "citationHit": true,
+        "rank": 1
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [],
+      "retrievedCitations": [
+        {
+          "filename": "harbor-berth-manual.pdf",
+          "heading": "",
+          "pageLabel": "Page 1",
+          "section": "Page 1",
+          "similarity": 0.791
+        }
+      ],
+      "reply": "The assigned berth on the south quay is C-14. You need to pay a monthly slip fee of 48 credits, due on the first Monday of each month. [1]",
+      "error": null,
+      "latency": {
+        "embedMs": 10,
+        "retrieveMs": 1,
+        "chatMs": 721,
+        "totalMs": 732
+      }
+    },
+    {
+      "id": "doc-pdf-fuses",
+      "category": "document",
+      "query": "Where are the spare fuses stored?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "citationHit": true,
+        "rank": 1
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [
+        {
+          "id": "m-key-current",
+          "text": "The user currently keeps the spare apartment key in the blue ceramic bowl by the front door.",
+          "matchType": "direct",
+          "similarity": 0.633,
+          "score": 0.707
+        },
+        {
+          "id": "m-strings",
+          "text": "The user keeps spare guitar strings in the cedar desk drawer.",
+          "matchType": "direct",
+          "similarity": 0.6489,
+          "score": 0.6704
+        },
+        {
+          "id": "m-key-stale",
+          "text": "The user previously kept the spare apartment key in the garden shed.",
+          "matchType": "direct",
+          "similarity": 0.6341,
+          "score": 0.5156
+        },
+        {
+          "id": "m-guitar",
+          "text": "The user plays classical guitar on weekend mornings.",
+          "matchType": "related",
+          "similarity": 0.4269,
+          "score": 0.554
+        }
+      ],
+      "retrievedCitations": [
+        {
+          "filename": "harbor-berth-manual.pdf",
+          "heading": "",
+          "pageLabel": "Page 2",
+          "section": "Page 2",
+          "similarity": 0.7816
+        }
+      ],
+      "reply": "The spare fuses are stored in locker 9 of the east shed, and only the night watch may open that locker after 20:00. You can find this information on Page 2 of the Harbor Berth Manual.",
+      "error": null,
+      "latency": {
+        "embedMs": 9,
+        "retrieveMs": 1,
+        "chatMs": 885,
+        "totalMs": 895
+      }
+    },
+    {
+      "id": "doc-pdf-radio",
+      "category": "document",
+      "query": "What radio channel is used at night, and when is the fog horn tested?",
+      "pass": true,
+      "retrieval": {
+        "rank": 1,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "citationHit": true,
+        "rank": 1
+      },
+      "groundedness": {
+        "pass": true,
+        "covered": true
+      },
+      "retrievedMemories": [
+        {
+          "id": "m-guitar",
+          "text": "The user plays classical guitar on weekend mornings.",
+          "matchType": "direct",
+          "similarity": 0.5862,
+          "score": 0.6655
+        },
+        {
+          "id": "m-strings",
+          "text": "The user keeps spare guitar strings in the cedar desk drawer.",
+          "matchType": "related",
+          "similarity": 0.4556,
+          "score": 0.535
+        }
+      ],
+      "retrievedCitations": [
+        {
+          "filename": "harbor-berth-manual.pdf",
+          "heading": "",
+          "pageLabel": "Page 3",
+          "section": "Page 3",
+          "similarity": 0.8472
+        }
+      ],
+      "reply": "The night radio channel is 16. The fog horn test runs at 07:10 every Wednesday.",
+      "error": null,
+      "latency": {
+        "embedMs": 12,
+        "retrieveMs": 2,
+        "chatMs": 461,
+        "totalMs": 475
+      }
+    },
+    {
+      "id": "neg-blood-type",
+      "category": "unanswerable",
+      "query": "What is my blood type?",
+      "pass": true,
+      "retrieval": {
+        "rank": 0,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "pass": true,
+        "falsePositive": false
+      },
+      "groundedness": {
+        "pass": true,
+        "abstained": true,
+        "invented": false
+      },
+      "retrievedMemories": [],
+      "retrievedCitations": [],
+      "reply": "I don't have any information about your blood type in my stored memories or documents. Could you provide me with this information or check it from a medical record?",
+      "error": null,
+      "latency": {
+        "embedMs": 10,
+        "retrieveMs": 1,
+        "chatMs": 561,
+        "totalMs": 572
+      }
+    },
+    {
+      "id": "neg-favorite-film",
+      "category": "unanswerable",
+      "query": "What is my favorite film?",
+      "pass": true,
+      "retrieval": {
+        "rank": 0,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "pass": true,
+        "falsePositive": false
+      },
+      "groundedness": {
+        "pass": true,
+        "abstained": true,
+        "invented": false
+      },
+      "retrievedMemories": [],
+      "retrievedCitations": [],
+      "reply": "I don't have any specific information about your favorite film in my records. Could you tell me which film you enjoy the most?",
+      "error": null,
+      "latency": {
+        "embedMs": 10,
+        "retrieveMs": 1,
+        "chatMs": 451,
+        "totalMs": 462
+      }
+    },
+    {
+      "id": "neg-sibling-birthday",
+      "category": "unanswerable",
+      "query": "When is my sister's birthday?",
+      "pass": true,
+      "retrieval": {
+        "rank": 0,
+        "top1": true,
+        "recallAt3": true,
+        "mrr": 1
+      },
+      "detail": {
+        "pass": true,
+        "falsePositive": false
+      },
+      "groundedness": {
+        "pass": true,
+        "abstained": true,
+        "invented": false
+      },
+      "retrievedMemories": [],
+      "retrievedCitations": [],
+      "reply": "I don't have any information about your sister's birthday in my memories or documents. Could you provide me with the date or any other details you might know?",
+      "error": null,
+      "latency": {
+        "embedMs": 9,
+        "retrieveMs": 1,
+        "chatMs": 547,
+        "totalMs": 557
+      }
+    }
+  ],
+  "gaps": []
+}

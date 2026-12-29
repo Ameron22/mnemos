@@ -1,0 +1,16 @@
+{
+  "name": "mnemos",
+  "version": "1.0.0",
+  "description": "Local-first memory and document chat with Ollama, encrypted storage, and a retrieval eval harness.",
+  "private": false,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "eval": "node eval/run-eval.js",
+    "eval:retrieval": "node eval/run-eval.js --retrieval-only"
+  }
+}
