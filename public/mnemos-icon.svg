@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Mnemos">
+  <defs>
+    <linearGradient id="mnemosMark" x1="8" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF8A55"/>
+      <stop offset="1" stop-color="#F26A2E"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#mnemosMark)"/>
+  <path d="M18 44V22.5L32 36.5 46 22.5V44" fill="none" stroke="#FFF6F0" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="32" cy="18" r="3.4" fill="#087F78"/>
+  <circle cx="20.5" cy="28" r="2.2" fill="#35D6C5"/>
+  <circle cx="43.5" cy="28" r="2.2" fill="#35D6C5"/>
+  <path d="M32 18v8.5" stroke="#087F78" stroke-width="1.6" stroke-linecap="round"/>
+</svg>

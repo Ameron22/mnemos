@@ -12,6 +12,8 @@ Nothing in the chat store is sent to a cloud model. The chat model is `qwen2.5:7
 - Citations that name the file and the heading or page
 - Memory and document inspectors
 - JSON export, confirmed wipe, and encryption at rest
+- Light (`Warm Minimalist`) and Dark (`Futuristic Tech`) themes, switched with the theme toggle
+- A custom SVG brand icon and favicon
 - A retrieval and groundedness eval harness that runs in an isolated temporary directory
 
 ## Architecture
@@ -54,13 +56,13 @@ The baseline latency came from the first full run. The tuned latency is from a l
 
 ## Screenshots
 
-These screenshots come from an isolated synthetic instance. They do not use a personal store.
+These screenshots come from an isolated synthetic instance with the Avery Quinn persona. They do not use a personal store.
 
-![Memory recall for the synthetic persona](docs/screenshots/memory-recall.png)
+The Light theme is Warm Minimalist. The Dark theme is Futuristic Tech. Use the theme toggle in the header to switch.
 
-![Document citation from a synthetic PDF](docs/screenshots/document-citation.png)
+![Mnemos Light theme with synthetic memory recall and document citation](docs/screenshots/mnemos-ui-light.png)
 
-![Eval results](docs/screenshots/evals.png)
+![Mnemos Dark theme with synthetic memory recall and document citation](docs/screenshots/mnemos-ui-dark.png)
 
 ## Quickstart
 

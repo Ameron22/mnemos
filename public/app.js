@@ -66,7 +66,50 @@ const els = {
   documentFields: document.getElementById("documentFields"),
   chunkList: document.getElementById("chunkList"),
   closeDocumentBtn: document.getElementById("closeDocumentBtn"),
+  themeToggle: document.getElementById("themeToggle"),
 };
+
+const THEME_STORAGE_KEY = "mnemos-theme";
+
+function readStoredTheme() {
+  try {
+    return localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
+  } catch (err) {
+    return "light";
+  }
+}
+
+function currentTheme() {
+  return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+}
+
+function updateThemeToggle(theme) {
+  if (!els.themeToggle) return;
+  const nextLabel = theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
+  els.themeToggle.setAttribute("aria-label", nextLabel);
+  els.themeToggle.setAttribute("title", nextLabel);
+}
+
+function applyTheme(theme) {
+  const next = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", next);
+  document.documentElement.style.colorScheme = next;
+  updateThemeToggle(next);
+}
+
+function persistTheme(theme) {
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, theme === "dark" ? "dark" : "light");
+  } catch (err) {
+    // Ignore storage failures and keep the in-memory theme.
+  }
+}
+
+function toggleTheme() {
+  const next = currentTheme() === "dark" ? "light" : "dark";
+  applyTheme(next);
+  persistTheme(next);
+}
 
 function showBanner(message) {
   if (!message) {
@@ -972,6 +1015,11 @@ async function wipeAllData() {
     els.wipeConfirmBtn.disabled = els.wipeConfirmInput.value.trim() !== "WIPE";
   }
 }
+
+if (els.themeToggle) {
+  els.themeToggle.addEventListener("click", toggleTheme);
+}
+applyTheme(readStoredTheme());
 
 els.composer.addEventListener("submit", sendMessage);
 els.chatAttachFile.addEventListener("change", () => {
