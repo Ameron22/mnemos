@@ -3,6 +3,15 @@
 const { DatabaseSync } = require("node:sqlite");
 const { randomUUID } = require("crypto");
 const { asBuffer } = require("./crypto-store");
+const {
+  openLexicalIndex,
+  fuseRrf,
+  matchMode,
+  hasPositiveLexicalScore,
+  lexicalScoreForHit,
+  isStrongLexicalHit,
+  extractIdentifiers,
+} = require("./lexical-index");
 
 const MEMORY_TYPES = ["episodic", "factual", "preference"];
 const RANK_WEIGHTS = {
@@ -29,6 +38,10 @@ const RELATED_SEED_COUNT = 3;
 const RELATED_MIN_SIMILARITY = 0.68;
 const RELATED_MIN_TAG_SIMILARITY = 0.52;
 const RELATED_MIN_SHARED_TAGS = 2;
+const MEMORY_STATUSES = ["active", "superseded"];
+const NEAR_DUPLICATE_SIMILARITY = 0.92;
+const CANDIDATE_SIMILARITY = 0.55;
+const CANDIDATE_LIMIT = 6;
 
 function nowIso() {
   return new Date().toISOString();
@@ -352,18 +365,34 @@ function publicMemory(row, includeVector, nowMs) {
       dimensions: embedding ? embedding.length : Number(row.embedding_dim) || 0,
       model: row.embedding_model || null,
     },
+    status: MEMORY_STATUSES.includes(row.status) ? row.status : "active",
+    supersededBy: row.superseded_by || null,
+    superseded_by: row.superseded_by || null,
+    supersededAt: row.superseded_at || null,
+    supersedeReason: row.supersede_reason || null,
+    supersedes: [],
   };
   if (includeVector) memory.vector = embedding;
   return memory;
 }
 
+function isActiveRow(row) {
+  return !row || !row.status || row.status === "active";
+}
+
 function openMemoryStore(dbPath, options) {
   const cryptoStore = options && options.crypto ? options.crypto : null;
+  const lexicalIndex = (options && options.lexicalIndex) || openLexicalIndex();
+  const ownsLexicalIndex = !(options && options.lexicalIndex);
   const db = new DatabaseSync(dbPath);
   db.exec("PRAGMA journal_mode = WAL");
   db.exec("PRAGMA foreign_keys = ON");
   db.exec(`
     CREATE TABLE IF NOT EXISTS meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
@@ -381,7 +410,11 @@ function openMemoryStore(dbPath, options) {
       embedding_model TEXT,
       recall_count INTEGER NOT NULL DEFAULT 0,
       last_recalled_at TEXT,
-      base_importance REAL
+      base_importance REAL,
+      status TEXT NOT NULL DEFAULT 'active',
+      superseded_by TEXT,
+      superseded_at TEXT,
+      supersede_reason TEXT
     );
   `);
 
@@ -404,20 +437,42 @@ function openMemoryStore(dbPath, options) {
     db.exec("UPDATE memories SET base_importance = importance WHERE base_importance IS NULL");
   }
 
+  function migrateContradiction() {
+    const columns = new Set(columnNames());
+    if (!columns.has("status")) {
+      db.exec("ALTER TABLE memories ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
+    }
+    if (!columns.has("superseded_by")) {
+      db.exec("ALTER TABLE memories ADD COLUMN superseded_by TEXT");
+    }
+    if (!columns.has("superseded_at")) {
+      db.exec("ALTER TABLE memories ADD COLUMN superseded_at TEXT");
+    }
+    if (!columns.has("supersede_reason")) {
+      db.exec("ALTER TABLE memories ADD COLUMN supersede_reason TEXT");
+    }
+    db.exec("UPDATE memories SET status = 'active' WHERE status IS NULL OR status = ''");
+  }
+
   migrateLifecycle();
+  migrateContradiction();
 
   const statements = {
     getMeta: db.prepare("SELECT value FROM meta WHERE key = ?"),
     setMeta: db.prepare(
       "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
     ),
+    getSetting: db.prepare("SELECT value FROM app_settings WHERE key = ?"),
+    setSetting: db.prepare(
+      "INSERT INTO app_settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    ),
     list: db.prepare("SELECT * FROM memories ORDER BY updated_at DESC, created_at DESC"),
     get: db.prepare("SELECT * FROM memories WHERE id = ?"),
     insert: db.prepare(`
       INSERT INTO memories (
         id, text, source, created_at, updated_at, tags, type, importance, embedding, embedding_dim, embedding_model,
-        recall_count, last_recalled_at, base_importance
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        recall_count, last_recalled_at, base_importance, status, superseded_by, superseded_at, supersede_reason
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `),
     update: db.prepare(`
       UPDATE memories
@@ -425,6 +480,17 @@ function openMemoryStore(dbPath, options) {
           recall_count = ?, last_recalled_at = ?, base_importance = ?
       WHERE id = ?
     `),
+    markSuperseded: db.prepare(`
+      UPDATE memories
+      SET status = 'superseded', superseded_by = ?, superseded_at = ?, supersede_reason = ?
+      WHERE id = ?
+    `),
+    restore: db.prepare(`
+      UPDATE memories
+      SET status = 'active', superseded_by = NULL, superseded_at = NULL, supersede_reason = NULL
+      WHERE id = ?
+    `),
+    setReason: db.prepare("UPDATE memories SET supersede_reason = ? WHERE id = ?"),
     recordRecall: db.prepare(`
       UPDATE memories
       SET recall_count = ?, last_recalled_at = ?
@@ -445,6 +511,10 @@ function openMemoryStore(dbPath, options) {
       source: row.source == null ? row.source : cryptoStore.decryptString(row.source),
       tags: cryptoStore.decryptString(row.tags),
       embedding: embeddingBytes ? cryptoStore.decryptBuffer(embeddingBytes) : null,
+      supersede_reason:
+        row.supersede_reason == null || row.supersede_reason === ""
+          ? row.supersede_reason
+          : cryptoStore.decryptString(row.supersede_reason),
     };
   }
 
@@ -472,6 +542,7 @@ function openMemoryStore(dbPath, options) {
     if (row.source && !cryptoStore.isEncryptedString(row.source)) return true;
     if (row.tags && !cryptoStore.isEncryptedString(row.tags)) return true;
     if (row.embedding && !cryptoStore.isEncryptedBlob(asBuffer(row.embedding))) return true;
+    if (row.supersede_reason && !cryptoStore.isEncryptedString(row.supersede_reason)) return true;
     return false;
   }
 
@@ -482,6 +553,15 @@ function openMemoryStore(dbPath, options) {
 
   function setMeta(key, value) {
     statements.setMeta.run(key, String(value));
+  }
+
+  function getSetting(key) {
+    const row = statements.getSetting.get(key);
+    return row ? row.value : null;
+  }
+
+  function setSetting(key, value) {
+    statements.setSetting.run(key, String(value));
   }
 
   function listRawRows() {
@@ -530,9 +610,46 @@ function openMemoryStore(dbPath, options) {
     return scored.slice(0, limit || RELATED_LIMIT);
   }
 
+  function includeSuperseded(options) {
+    return Boolean(options && options.includeSuperseded);
+  }
+
+  function visibleRows(options) {
+    const rows = listRows();
+    if (includeSuperseded(options)) return rows;
+    return rows.filter(isActiveRow);
+  }
+
+  function supersedesFor(id, rows, nowMs) {
+    return (rows || [])
+      .filter((row) => row.superseded_by === id)
+      .map((row) => {
+        const memory = publicMemory(row, false, nowMs);
+        return {
+          id: memory.id,
+          text: memory.text,
+          status: memory.status,
+          supersededAt: memory.supersededAt,
+          supersedeReason: memory.supersedeReason,
+        };
+      });
+  }
+
+  function attachChain(memory, rows, nowMs) {
+    memory.supersedes = supersedesFor(memory.id, rows, nowMs);
+    if (memory.supersededBy) {
+      const replacement = rows.find((row) => row.id === memory.supersededBy);
+      memory.supersededByText = replacement ? replacement.text : null;
+    } else {
+      memory.supersededByText = null;
+    }
+    return memory;
+  }
+
   function listPublic(options) {
     const nowMs = currentNow(options);
-    const memories = listRows().map((row) => publicMemory(row, true, nowMs));
+    const allRows = listRows();
+    const memories = visibleRows(options).map((row) => attachChain(publicMemory(row, true, nowMs), allRows, nowMs));
     return attachRelated(memories, nowMs).map((memory) => {
       const copy = { ...memory };
       delete copy.vector;
@@ -544,15 +661,36 @@ function openMemoryStore(dbPath, options) {
     const nowMs = currentNow(options);
     const row = decryptRow(statements.get.get(id));
     if (!row) return null;
-    const memory = publicMemory(row, false, nowMs);
-    const listed = listRows().map((item) => publicMemory(item, true, nowMs));
+    const allRows = listRows();
+    const memory = attachChain(publicMemory(row, false, nowMs), allRows, nowMs);
+    const listed = allRows.filter(isActiveRow).map((item) => publicMemory(item, true, nowMs));
     memory.related = relatedForMemory(id, listed, RELATED_LIMIT, nowMs);
     return memory;
   }
 
   function findDuplicate(text, exceptId) {
-    const row = listRows().find((item) => item.id !== exceptId && sameFact(item.text, text));
+    const row = listRows().find((item) => item.id !== exceptId && isActiveRow(item) && sameFact(item.text, text));
     return row ? publicMemory(row, false) : null;
+  }
+
+  function similarActive(vector, options) {
+    const limit = (options && options.limit) || CANDIDATE_LIMIT;
+    const minSimilarity = options && options.minSimilarity != null ? options.minSimilarity : CANDIDATE_SIMILARITY;
+    const exceptId = options && options.exceptId;
+    const scored = [];
+    for (const row of listRows()) {
+      if (!isActiveRow(row) || row.id === exceptId) continue;
+      const embedding = decodeEmbedding(row.embedding);
+      if (!embedding || !embedding.length || !vector) continue;
+      const similarity = Math.max(0, cosineSimilarity(vector, embedding));
+      if (similarity < minSimilarity) continue;
+      scored.push({
+        ...publicMemory(row, true),
+        similarity: round4(similarity),
+      });
+    }
+    scored.sort((a, b) => b.similarity - a.similarity);
+    return scored.slice(0, limit);
   }
 
   function storedImportance(record, existing) {
@@ -583,8 +721,21 @@ function openMemoryStore(dbPath, options) {
       record.embeddingModel || null,
       Math.max(0, Math.floor(Number(record.recallCount) || 0)),
       record.lastRecalledAt || null,
-      importance
+      importance,
+      MEMORY_STATUSES.includes(record.status) ? record.status : "active",
+      record.supersededBy || record.superseded_by || null,
+      record.supersededAt || record.superseded_at || null,
+      record.supersedeReason || record.supersede_reason
+        ? encryptText(record.supersedeReason || record.supersede_reason)
+        : null
     );
+    lexicalIndex.upsertMemory({
+      id: record.id,
+      text: record.text,
+      tags: record.tags || [],
+      source: record.source || "",
+      status: MEMORY_STATUSES.includes(record.status) ? record.status : "active",
+    });
     return getPublic(record.id);
   }
 
@@ -610,7 +761,17 @@ function openMemoryStore(dbPath, options) {
       importance,
       id
     );
-    return getPublic(id);
+    const updated = getPublic(id);
+    if (updated) {
+      lexicalIndex.upsertMemory({
+        id: updated.id,
+        text: updated.text,
+        tags: updated.tags,
+        source: updated.source,
+        status: updated.status,
+      });
+    }
+    return updated;
   }
 
   function recordRecalls(ids, recalledAt) {
@@ -626,10 +787,32 @@ function openMemoryStore(dbPath, options) {
     return updated;
   }
 
+  function markSuperseded(id, replacementId, reason, supersededAt) {
+    const existing = statements.get.get(id);
+    if (!existing) return null;
+    statements.markSuperseded.run(
+      replacementId || null,
+      supersededAt || nowIso(),
+      reason ? encryptText(reason) : null,
+      id
+    );
+    lexicalIndex.setMemoryStatus(id, "superseded");
+    return getPublic(id);
+  }
+
+  function restoreMemory(id) {
+    const existing = statements.get.get(id);
+    if (!existing) return null;
+    statements.restore.run(id);
+    lexicalIndex.setMemoryStatus(id, "active");
+    return getPublic(id);
+  }
+
   function deleteMemory(id) {
     const before = statements.get.get(id);
     if (!before) return false;
     statements.delete.run(id);
+    lexicalIndex.removeMemory(id);
     return true;
   }
 
@@ -669,6 +852,16 @@ function openMemoryStore(dbPath, options) {
         decrypted.base_importance != null ? decrypted.base_importance : decrypted.importance,
         decrypted.id
       );
+      if (decrypted.supersede_reason) {
+        statements.setReason.run(encryptText(decrypted.supersede_reason), decrypted.id);
+      }
+      lexicalIndex.upsertMemory({
+        id: decrypted.id,
+        text: decrypted.text,
+        tags,
+        source: decrypted.source || "",
+        status: decrypted.status || "active",
+      });
       changed += 1;
     }
     if (changed) {
@@ -684,6 +877,7 @@ function openMemoryStore(dbPath, options) {
 
   function clearAll() {
     statements.clear.run();
+    lexicalIndex.clearMemories();
     vacuum();
     return count();
   }
@@ -708,7 +902,9 @@ function openMemoryStore(dbPath, options) {
     const ranked = [];
     const vectors = new Map();
 
+    const includeHistory = Boolean(options && options.includeSuperseded);
     for (const row of listRows()) {
+      if (!includeHistory && !isActiveRow(row)) continue;
       const vector = decodeEmbedding(row.embedding);
       if (!vector || !vector.length) {
         const error = new Error(
@@ -746,13 +942,63 @@ function openMemoryStore(dbPath, options) {
         recency: round4(recency),
         score: round4(score),
         matchType: "direct",
+        status: row.status || "active",
       });
     }
 
     ranked.sort((a, b) => b.score - a.score || b.similarity - a.similarity);
+    ranked.forEach((item, index) => {
+      item.vectorRank = index + 1;
+    });
+
+    const lexicalHits = lexicalIndex.searchMemories(query, {
+      includeSuperseded: includeHistory,
+      limit: Math.max(limit * 4, 24),
+    });
+    const lexicalById = new Map();
+    let lexicalRank = 0;
+    for (const hit of lexicalHits) {
+      const candidate = ranked.find((item) => item.id === hit.id);
+      if (!candidate) continue;
+      const lexicalText = candidate.text + " " + (candidate.tags || []).join(" ");
+      if (!isStrongLexicalHit(query, lexicalText)) continue;
+      const lexicalScore = lexicalScoreForHit(query, lexicalText, hit.bm25);
+      if (!hasPositiveLexicalScore(lexicalScore)) continue;
+      lexicalRank += 1;
+      lexicalById.set(hit.id, {
+        lexicalRank,
+        lexicalScore,
+        bm25: round4(hit.bm25),
+      });
+    }
+
+    for (const item of ranked) {
+      const lexical = lexicalById.get(item.id);
+      item.lexicalRank = lexical ? lexical.lexicalRank : null;
+      item.lexicalScore = lexical ? lexical.lexicalScore : 0;
+      item.bm25 = lexical ? lexical.bm25 : null;
+      item.rrfScore = fuseRrf(item.vectorRank, item.lexicalRank);
+      item.matchMode = matchMode(item.vectorRank, item.lexicalRank, item.lexicalScore);
+    }
+
+    ranked.sort(
+      (a, b) =>
+        b.rrfScore - a.rrfScore ||
+        b.score - a.score ||
+        b.similarity - a.similarity
+    );
+
     const bestSimilarity = ranked.reduce((max, item) => Math.max(max, item.similarity), 0);
     const cutoff = Math.max(minSimilarity, bestSimilarity - RELATIVE_SIMILARITY_GAP);
-    const selected = ranked.filter((item) => item.similarity >= cutoff).slice(0, limit);
+    const identifierQuery = extractIdentifiers(query).length > 0;
+    const selected = [];
+    for (const item of ranked) {
+      const lexicalLift = identifierQuery && Boolean(item.lexicalRank);
+      if (item.similarity >= cutoff || lexicalLift) {
+        selected.push(item);
+      }
+      if (selected.length >= limit) break;
+    }
     if (nameQuery) {
       const nameHit = ranked.find((item) => nameFactValue(item.text));
       if (nameHit && !selected.some((item) => item.id === nameHit.id)) {
@@ -810,11 +1056,14 @@ function openMemoryStore(dbPath, options) {
       .slice(0, limit || RELATED_LIMIT);
   }
 
-  return {
+  const api = {
     db,
     dbPath,
+    lexicalIndex,
     getMeta,
     setMeta,
+    getSetting,
+    setSetting,
     listPublic,
     getPublic,
     findDuplicate,
@@ -824,10 +1073,15 @@ function openMemoryStore(dbPath, options) {
     deleteMemory,
     count,
     rankMemories,
+    recallMemories: rankMemories,
+    similarActive,
+    markSuperseded,
+    restoreMemory,
     listRows,
     listRawRows,
     migrateEncryption,
     migrateLifecycle,
+    migrateContradiction,
     vacuum,
     checkpoint,
     clearAll,
@@ -835,8 +1089,11 @@ function openMemoryStore(dbPath, options) {
     close() {
       checkpoint();
       db.close();
+      if (ownsLexicalIndex) lexicalIndex.close();
     },
   };
+  lexicalIndex.hydrateMemories(listRows());
+  return api;
 }
 
 function buildMemoryRecord(input, embedding, embeddingModel) {
@@ -864,6 +1121,10 @@ function buildMemoryRecord(input, embedding, embeddingModel) {
     embeddingBlob: embedding ? encodeEmbedding(embedding) : null,
     embeddingDim: embedding ? embedding.length : null,
     embeddingModel: embedding ? embeddingModel : null,
+    status: MEMORY_STATUSES.includes(input.status) ? input.status : "active",
+    supersededBy: input.supersededBy || input.superseded_by || null,
+    supersededAt: input.supersededAt || input.superseded_at || null,
+    supersedeReason: input.supersedeReason || input.supersede_reason || null,
   };
 }
 
@@ -876,6 +1137,10 @@ module.exports = {
   DECAY_HALF_LIFE_DAYS,
   RELATED_LIMIT,
   RELATED_MIN_SIMILARITY,
+  MEMORY_STATUSES,
+  NEAR_DUPLICATE_SIMILARITY,
+  CANDIDATE_SIMILARITY,
+  CANDIDATE_LIMIT,
   nowIso,
   normalizeFact,
   factKey,
@@ -895,6 +1160,7 @@ module.exports = {
   effectiveImportance,
   lifecycleIndicator,
   publicMemory,
+  isActiveRow,
   openMemoryStore,
   buildMemoryRecord,
 };

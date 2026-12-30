@@ -16,6 +16,7 @@ const { openDocumentStore } = require("../document-store");
 const { parseDocument } = require("../document-parse");
 const { generateFixtures } = require("./generate-fixtures");
 const { scoreCase, summarize } = require("./metrics");
+const { consolidateMemory, deterministicClassify } = require("../memory-consolidate");
 
 const ROOT = path.join(__dirname, "..");
 const LIVE_DATA = path.resolve(path.join(ROOT, "data"));
@@ -232,6 +233,12 @@ function publicCitation(item) {
     similarity: item.similarity,
     snippet: item.snippet,
     text: item.text,
+    lexicalScore: item.lexicalScore,
+    bm25: item.bm25,
+    lexicalRank: item.lexicalRank,
+    vectorRank: item.vectorRank,
+    rrfScore: item.rrfScore,
+    matchMode: item.matchMode,
   };
 }
 
@@ -269,6 +276,9 @@ function renderMarkdown(report) {
     "| Negative false-positive rate | " + formatPercent(metrics.negativeFalsePositiveRate) + " |",
     "| Lifecycle pass rate | " + formatPercent(metrics.lifecyclePassRate) + " |",
     "| Document citation hit rate | " + formatPercent(metrics.documentCitationHitRate) + " |",
+    "| Contradiction freshness | " + formatPercent(metrics.contradictionFreshnessRate) + " |",
+    "| Hybrid exact-match rate | " + formatPercent(metrics.hybridExactMatchRate) + " |",
+    "| Hybrid exact-match Top-1 | " + formatPercent(metrics.hybridExactMatchTop1) + " |",
   ];
   if (report.mode === "full") {
     lines.push("| Groundedness / fact-coverage pass rate | " + formatPercent(metrics.groundednessPassRate) + " |");
@@ -339,6 +349,12 @@ function collectGaps(report) {
   if (metrics.documentCitationHitRate != null && metrics.documentCitationHitRate < 1) {
     gaps.push("At least one document query missed the expected filename plus heading or page.");
   }
+  if (metrics.contradictionFreshnessRate != null && metrics.contradictionFreshnessRate < 1) {
+    gaps.push("At least one fact-changed-over-time query recalled a stale memory or missed the current fact.");
+  }
+  if (metrics.hybridExactMatchRate != null && metrics.hybridExactMatchRate < 1) {
+    gaps.push("Hybrid retrieval missed at least one exact identifier such as a workshop code, serial ID, or error code.");
+  }
   if (report.mode === "full" && metrics.groundednessPassRate != null && metrics.groundednessPassRate < 1) {
     gaps.push("Grounded chat missed at least one expected fact.");
   }
@@ -353,13 +369,19 @@ function collectGaps(report) {
   return gaps;
 }
 
+function redactPersonalPaths(text) {
+  return String(text || "")
+    .replace(/[A-Za-z]:\\Users\\[^\\\/\s"']+/gi, "[redacted-user]")
+    .replace(/[A-Za-z]:\/Users\/[^\\\/\s"']+/gi, "[redacted-user]");
+}
+
 function writeReport(report, resultsDir) {
   const dir = resultsDir || RESULTS_DIR;
   fs.mkdirSync(dir, { recursive: true });
   const jsonPath = path.join(dir, "latest-report.json");
   const mdPath = path.join(dir, "latest-report.md");
-  fs.writeFileSync(jsonPath, JSON.stringify(report, null, 2), "utf8");
-  fs.writeFileSync(mdPath, renderMarkdown(report), "utf8");
+  fs.writeFileSync(jsonPath, redactPersonalPaths(JSON.stringify(report, null, 2)), "utf8");
+  fs.writeFileSync(mdPath, redactPersonalPaths(renderMarkdown(report)), "utf8");
   return { jsonPath, mdPath };
 }
 
@@ -390,7 +412,36 @@ async function runEval(options) {
     const documentStore = openDocumentStore(memoryStore, { crypto: cryptoStore });
     await seedStore(memoryStore, documentStore, dataset, nowMs);
 
-    for (const caseSpec of dataset.cases) {
+    const baselineCases = dataset.cases.filter((item) => item.category !== "contradiction");
+    const contradictionCases = dataset.cases.filter((item) => item.category === "contradiction");
+    const orderedCases = baselineCases.concat(contradictionCases);
+    let writebacksApplied = false;
+
+    for (const caseSpec of orderedCases) {
+      if (!writebacksApplied && caseSpec.category === "contradiction") {
+        await seedStore(
+          memoryStore,
+          documentStore,
+          { memories: dataset.contradictionMemories || [], documents: [] },
+          nowMs
+        );
+        for (const writeback of dataset.writebacks || []) {
+          const vector = await embedDocument(writeback.text);
+          await consolidateMemory(
+            memoryStore,
+            {
+              id: writeback.id,
+              text: writeback.text,
+              type: writeback.type,
+              source: "eval-writeback",
+              embedding: vector,
+              embeddingModel: EMBED_MODEL,
+            },
+            { classifier: deterministicClassify }
+          );
+        }
+        writebacksApplied = true;
+      }
       const caseStarted = Date.now();
       const result = {
         id: caseSpec.id,
@@ -406,7 +457,7 @@ async function runEval(options) {
         const embedMs = Date.now() - embedStarted;
         const retrieveStarted = Date.now();
         const ranked = memoryStore.rankMemories(caseSpec.query, queryVector, { nowMs });
-        const citations = documentStore.rankChunks(queryVector).map(publicCitation);
+        const citations = documentStore.rankChunks(queryVector, { query: caseSpec.query }).map(publicCitation);
         const retrieveMs = Date.now() - retrieveStarted;
         result.retrieval = {
           memories: ranked.used,
@@ -440,6 +491,12 @@ async function runEval(options) {
           matchType: item.matchType,
           similarity: item.similarity,
           score: item.score,
+          lexicalScore: item.lexicalScore,
+          bm25: item.bm25,
+          lexicalRank: item.lexicalRank,
+          vectorRank: item.vectorRank,
+          rrfScore: item.rrfScore,
+          matchMode: item.matchMode,
         })),
         retrievedCitations: (result.retrieval.citations || []).map((item) => ({
           filename: item.filename,
@@ -447,6 +504,12 @@ async function runEval(options) {
           pageLabel: item.pageLabel,
           section: item.section,
           similarity: item.similarity,
+          lexicalScore: item.lexicalScore,
+          bm25: item.bm25,
+          lexicalRank: item.lexicalRank,
+          vectorRank: item.vectorRank,
+          rrfScore: item.rrfScore,
+          matchMode: item.matchMode,
         })),
         reply: result.reply,
         error: result.error,

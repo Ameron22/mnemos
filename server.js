@@ -19,7 +19,8 @@ const {
   decodeEmbedding,
   encodeEmbedding,
 } = require("./memory-store");
-const { EMBED_MODEL, modelMatches, embedWithOllama } = require("./embed");
+const { consolidateMemory, deterministicClassify } = require("./memory-consolidate");
+const { embeddingModelName, setEmbeddingModel, modelMatches, embedWithOllama } = require("./embed");
 const { createCrypto } = require("./crypto-store");
 const { loadOrCreateMasterKey } = require("./dpapi");
 const {
@@ -30,6 +31,7 @@ const {
   safeFilename,
 } = require("./document-parse");
 const { openDocumentStore } = require("./document-store");
+const { buildGraph, parseIncludeSuperseded, parseMinSimilarity } = require("./graph");
 const { spawn } = require("child_process");
 const { readLatestReport } = require("./eval/harness");
 
@@ -45,7 +47,12 @@ const KEY_PATH = path.join(DATA_DIR, "master.key" + String.fromCharCode(46) + "d
 const PORT = Number(process.env.MNEMOS_PORT || 3847);
 const HOST = "127.0.0.1";
 const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
-const MODEL = "qwen2.5:7b";
+const DEFAULT_CHAT_MODEL = "qwen2.5:7b";
+const DEFAULT_EMBED_MODEL = process.env.MNEMOS_EMBED_MODEL || "nomic-embed-text";
+let chatModel = DEFAULT_CHAT_MODEL;
+const MODEL_NAME_RE = /^[A-Za-z0-9._:+\/-]{1,128}$/;
+const MAX_IMPORT_BYTES = 20_000_000;
+const REPLACE_CONFIRM = "REPLACE";
 const MAX_HISTORY = 24;
 const WIPE_CONFIRM = "WIPE";
 const MAX_UPLOAD_BYTES = MAX_PDF_BYTES + 64 * 1024;
@@ -54,6 +61,34 @@ const DEFAULT_DOCUMENT_READ_CHARS = 16000;
 const DEFAULT_ATTACH_PROMPT = "Please read the attached document fully, then summarize it.";
 let pendingDocumentRead = null;
 let evalRun = { running: false, mode: null, startedAt: null };
+
+function loadInjectedStreamHandler() {
+  const handlerPath = process.env.MNEMOS_STREAM_HANDLER;
+  if (!handlerPath) return null;
+  const resolved = path.isAbsolute(handlerPath) ? handlerPath : path.resolve(ROOT, handlerPath);
+  const loaded = require(resolved);
+  const handler = typeof loaded === "function" ? loaded : loaded && (loaded.streamChat || loaded.default);
+  if (typeof handler !== "function") {
+    throw new Error("MNEMOS_STREAM_HANDLER must export a streamChat function.");
+  }
+  return handler;
+}
+
+const injectedStreamHandler = loadInjectedStreamHandler();
+
+function loadInjectedEmbedder() {
+  const handlerPath = process.env.MNEMOS_EMBED_HANDLER;
+  if (!handlerPath) return null;
+  const resolved = path.isAbsolute(handlerPath) ? handlerPath : path.resolve(ROOT, handlerPath);
+  const loaded = require(resolved);
+  const handler = typeof loaded === "function" ? loaded : loaded && (loaded.embed || loaded.embedText || loaded.default);
+  if (typeof handler !== "function") {
+    throw new Error("MNEMOS_EMBED_HANDLER must export an embed function.");
+  }
+  return handler;
+}
+
+const injectedEmbedder = loadInjectedEmbedder();
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -541,9 +576,9 @@ function embeddingUnavailableError(detail) {
   const error = new Error(
     detail ||
       "The local embedding model " +
-        EMBED_MODEL +
+        embeddingModelName() +
         " is unavailable. Pull it with: ollama pull " +
-        EMBED_MODEL
+        embeddingModelName()
   );
   error.status = 503;
   return error;
@@ -602,15 +637,15 @@ async function getHealth() {
     }
     const models = (tags.json && tags.json.models) || [];
     const names = models.map((m) => m.name || m.model);
-    const hasModel = names.some((name) => modelMatches(name, MODEL));
-    const hasEmbedding = names.some((name) => modelMatches(name, EMBED_MODEL));
+    const hasModel = names.some((name) => modelMatches(name, chatModel));
+    const hasEmbedding = names.some((name) => modelMatches(name, embeddingModelName()));
     if (!hasModel) {
       return withEncryption({
         ok: false,
         ollama: true,
         model: false,
         embedding: hasEmbedding,
-        error: "Ollama is running, but the model " + MODEL + " is missing. Pull it with: ollama pull " + MODEL,
+        error: "Ollama is running, but the model " + chatModel + " is missing. Pull it with: ollama pull " + chatModel,
         models: names,
       });
     }
@@ -620,13 +655,13 @@ async function getHealth() {
         ollama: true,
         model: true,
         embedding: false,
-        modelName: MODEL,
-        embeddingModel: EMBED_MODEL,
+        modelName: chatModel,
+        embeddingModel: embeddingModelName(),
         error:
           "Ollama is running, but the embedding model " +
-          EMBED_MODEL +
+          embeddingModelName() +
           " is missing. Pull it with: ollama pull " +
-          EMBED_MODEL,
+          embeddingModelName(),
         models: names,
       });
     }
@@ -635,8 +670,8 @@ async function getHealth() {
       ollama: true,
       model: true,
       embedding: true,
-      modelName: MODEL,
-      embeddingModel: EMBED_MODEL,
+      modelName: chatModel,
+      embeddingModel: embeddingModelName(),
       models: names,
     });
   } catch (err) {
@@ -699,7 +734,7 @@ async function extractFactsWithModel(message) {
     method: "POST",
     timeoutMs: 90000,
     body: {
-      model: MODEL,
+      model: chatModel,
       stream: false,
       format: {
         type: "object",
@@ -743,6 +778,9 @@ async function requireEmbeddingHealth() {
 
 async function embedDocument(text) {
   try {
+    if (injectedEmbedder) {
+      return await injectedEmbedder(text, "document", embeddingModelName());
+    }
     return await embedWithOllama(ollamaFetch, text, "document");
   } catch (err) {
     throw embeddingUnavailableError(err.message);
@@ -751,14 +789,251 @@ async function embedDocument(text) {
 
 async function embedQuery(text) {
   try {
+    if (injectedEmbedder) {
+      return await injectedEmbedder(text, "query", embeddingModelName());
+    }
     return await embedWithOllama(ollamaFetch, text, "query");
   } catch (err) {
     throw embeddingUnavailableError(err.message);
   }
 }
 
+function isEmbeddingModelName(name) {
+  const value = String(name || "").toLowerCase();
+  if (!value) return false;
+  if (value.includes("embed")) return true;
+  if (value.includes("nomic-embed-text")) return true;
+  if (/(^|\/|:)mxbai-embed/.test(value) || value.startsWith("mxbai-embed")) return true;
+  if (/(^|\/|:)bge-/.test(value) || value.startsWith("bge-")) return true;
+  if (value.includes("snowflake-arctic-embed")) return true;
+  return false;
+}
+
+function uniqueModelNames(names) {
+  const seen = new Set();
+  const out = [];
+  for (const name of names || []) {
+    const value = String(name || "").trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out;
+}
+
+function applyRuntimeModels(nextChat, nextEmbed) {
+  if (nextChat) chatModel = nextChat;
+  if (nextEmbed) setEmbeddingModel(nextEmbed);
+}
+
+function loadPersistedModels() {
+  const storedChat = memoryStore.getSetting("chatModel");
+  const storedEmbed = memoryStore.getSetting("embedModel");
+  applyRuntimeModels(
+    storedChat && MODEL_NAME_RE.test(storedChat) ? storedChat : chatModel || DEFAULT_CHAT_MODEL,
+    storedEmbed && MODEL_NAME_RE.test(storedEmbed) ? storedEmbed : embeddingModelName() || DEFAULT_EMBED_MODEL
+  );
+  if (!memoryStore.getSetting("chatModel")) memoryStore.setSetting("chatModel", chatModel);
+  if (!memoryStore.getSetting("embedModel")) memoryStore.setSetting("embedModel", embeddingModelName());
+}
+
+function persistRuntimeModels() {
+  memoryStore.setSetting("chatModel", chatModel);
+  memoryStore.setSetting("embedModel", embeddingModelName());
+}
+
+async function listOllamaModels() {
+  const activeChatModel = chatModel;
+  const activeEmbedModel = embeddingModelName();
+  let names = [];
+  let ollamaReachable = false;
+  try {
+    const tags = await ollamaFetch("/api/tags", { timeoutMs: 5000 });
+    if (tags.ok) {
+      ollamaReachable = true;
+      names = ((tags.json && tags.json.models) || []).map((item) => item.name || item.model).filter(Boolean);
+    }
+  } catch (err) {
+    ollamaReachable = false;
+  }
+  const chatModels = uniqueModelNames(
+    names.filter((name) => !isEmbeddingModelName(name)).concat([activeChatModel, DEFAULT_CHAT_MODEL])
+  );
+  const embedModels = uniqueModelNames(
+    names.filter((name) => isEmbeddingModelName(name)).concat([activeEmbedModel, DEFAULT_EMBED_MODEL])
+  );
+  return {
+    activeChatModel,
+    activeEmbedModel,
+    chatModels,
+    embedModels,
+    ollamaReachable,
+  };
+}
+
+function validateModelName(value, label) {
+  const name = String(value || "").trim();
+  if (!name || !MODEL_NAME_RE.test(name)) {
+    const error = new Error(label + " must be a valid Ollama model name.");
+    error.status = 400;
+    throw error;
+  }
+  return name;
+}
+
+async function updateModelSettings(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    const error = new Error("Model settings must be a JSON object.");
+    error.status = 400;
+    throw error;
+  }
+  const nextChat = body.chatModel != null && body.chatModel !== "" ? validateModelName(body.chatModel, "chatModel") : null;
+  const nextEmbed = body.embedModel != null && body.embedModel !== "" ? validateModelName(body.embedModel, "embedModel") : null;
+  if (!nextChat && !nextEmbed) {
+    const error = new Error("Provide chatModel and/or embedModel.");
+    error.status = 400;
+    throw error;
+  }
+  const listed = await listOllamaModels();
+  if (listed.ollamaReachable) {
+    if (nextChat && !listed.chatModels.some((name) => modelMatches(name, nextChat) || name === nextChat)) {
+      const error = new Error("Chat model " + nextChat + " is not installed in local Ollama.");
+      error.status = 400;
+      throw error;
+    }
+    if (nextEmbed && !listed.embedModels.some((name) => modelMatches(name, nextEmbed) || name === nextEmbed)) {
+      const error = new Error("Embedding model " + nextEmbed + " is not installed in local Ollama.");
+      error.status = 400;
+      throw error;
+    }
+  }
+  const previousEmbed = embeddingModelName();
+  applyRuntimeModels(nextChat, nextEmbed);
+  persistRuntimeModels();
+  return {
+    activeChatModel: chatModel,
+    activeEmbedModel: embeddingModelName(),
+    chatModel,
+    embedModel: embeddingModelName(),
+    embeddingModelChanged: previousEmbed !== embeddingModelName(),
+    model: chatModel,
+    embeddingModel: embeddingModelName(),
+  };
+}
+
+function memoryEmbeddingNeedsRefresh(row) {
+  const vector = decodeEmbedding(row.embedding);
+  return !vector || !vector.length || row.embedding_model !== embeddingModelName();
+}
+
+async function reembedAll() {
+  let memoriesUpdated = 0;
+  let chunksUpdated = 0;
+  for (const row of memoryStore.listRows()) {
+    const vector = await embedDocument(row.text);
+    memoryStore.updateRow(row.id, {
+      text: row.text,
+      source: row.source,
+      updatedAt: row.updated_at,
+      tags: parseTags(row.tags),
+      type: row.type,
+      importance: row.base_importance != null ? row.base_importance : row.importance,
+      baseImportance: row.base_importance != null ? row.base_importance : row.importance,
+      recallCount: row.recall_count,
+      lastRecalledAt: row.last_recalled_at,
+      embeddingBlob: encodeEmbedding(vector),
+      embeddingDim: vector.length,
+      embeddingModel: embeddingModelName(),
+    });
+    memoriesUpdated += 1;
+  }
+  if (documentStore) {
+    for (const chunk of documentStore.listChunksForEmbed()) {
+      const vector = await embedDocument(chunk.text);
+      documentStore.updateChunkEmbedding(chunk.id, encodeEmbedding(vector), vector.length, embeddingModelName());
+      chunksUpdated += 1;
+    }
+  }
+  return {
+    memoriesUpdated,
+    chunksUpdated,
+    embeddingModel: embeddingModelName(),
+  };
+}
+
+async function classifyMemoryPair(existing, incoming) {
+  const fallback = deterministicClassify(existing, incoming);
+  if (fallback.relation === "duplicate" || fallback.relation === "contradiction") {
+    return fallback;
+  }
+  try {
+    const result = await ollamaFetch("/api/chat", {
+      method: "POST",
+      timeoutMs: 45000,
+      body: {
+        model: chatModel,
+        stream: false,
+        format: {
+          type: "object",
+          properties: {
+            relation: { type: "string" },
+            reason: { type: "string" },
+          },
+          required: ["relation"],
+        },
+        options: { temperature: 0 },
+        messages: [
+          {
+            role: "system",
+            content:
+              "Compare two stored facts about the same user. Return JSON only: " +
+              '{"relation":"duplicate|contradiction|update|compatible|unrelated","reason":"..."}. ' +
+              "duplicate means the same fact or preference. contradiction or update means the newer fact replaces the older one, " +
+              "such as a moved city, changed job, switched preference, or updated schedule. " +
+              "compatible means both can stay true. unrelated means they are about different things.",
+          },
+          {
+            role: "user",
+            content: "Existing memory: " + existing.text + "\nIncoming memory: " + incoming.text,
+          },
+        ],
+      },
+    });
+    if (!result.ok || !result.json || !result.json.message) return fallback;
+    const parsed = parseJsonObject(result.json.message.content);
+    const relation = parsed && String(parsed.relation || "").toLowerCase();
+    if (!["duplicate", "contradiction", "update", "compatible", "unrelated"].includes(relation)) {
+      return fallback;
+    }
+    return {
+      relation,
+      reason: (parsed && parsed.reason) || fallback.reason,
+      source: "model",
+    };
+  } catch (err) {
+    return fallback;
+  }
+}
+
+function emptyWriteback() {
+  return { added: [], memories_merged: [], memories_superseded: [] };
+}
+
+async function writeBackMemory(input) {
+  const vector = input.embedding || (await embedDocument(input.text));
+  return consolidateMemory(
+    memoryStore,
+    {
+      ...input,
+      embedding: vector,
+      embeddingModel: embeddingModelName(),
+    },
+    { classifier: classifyMemoryPair }
+  );
+}
+
 async function upsertMemories(facts, sourceMessage) {
-  const added = [];
+  const result = emptyWriteback();
   for (const fact of facts) {
     const cleaned = normalizeFact(fact);
     if (!cleaned) continue;
@@ -767,42 +1042,17 @@ async function upsertMemories(facts, sourceMessage) {
     if (incomingName) {
       storedText = "The user's name is " + titleCaseName(incomingName) + ".";
     }
-    const existing = memoryStore.findDuplicate(storedText);
-    if (existing) {
-      const nextText = preferMemoryText(existing.text, storedText);
-      const classified = classifyMemory(nextText, existing.type);
-      const vector = await embedDocument(nextText);
-      memoryStore.updateRow(existing.id, {
-        text: nextText,
-        source: sourceMessage || existing.source,
-        updatedAt: nowIso(),
-        tags: classified.tags,
-        type: existing.type || classified.type,
-        importance: existing.baseImportance || existing.importance || classified.importance,
-        baseImportance: existing.baseImportance || existing.importance || classified.importance,
-        recallCount: existing.recallCount,
-        lastRecalledAt: existing.lastRecalledAt,
-        embeddingBlob: encodeEmbedding(vector),
-        embeddingDim: vector.length,
-        embeddingModel: EMBED_MODEL,
-      });
-      continue;
+    const written = await writeBackMemory({
+      text: storedText,
+      source: sourceMessage,
+    });
+    if (written.action === "inserted" || written.action === "superseded") {
+      result.added.push(written.memory);
     }
-    const vector = await embedDocument(storedText);
-    const record = buildMemoryRecord(
-      {
-        text: storedText,
-        source: sourceMessage,
-        createdAt: nowIso(),
-        updatedAt: nowIso(),
-      },
-      vector,
-      EMBED_MODEL
-    );
-    memoryStore.insertMemory(record);
-    added.push(memoryStore.getPublic(record.id));
+    result.memories_merged.push(...(written.memories_merged || []));
+    result.memories_superseded.push(...(written.memories_superseded || []));
   }
-  return added;
+  return result;
 }
 
 async function retrieveMemories(query, queryVector) {
@@ -810,17 +1060,17 @@ async function retrieveMemories(query, queryVector) {
   if (!listed.length) {
     return { used: [], ranked: [], weights: null };
   }
-  const missing = memoryStore.listRows().some((row) => !decodeEmbedding(row.embedding));
+  const missing = memoryStore.listRows().some((row) => (!row.status || row.status === "active") && !decodeEmbedding(row.embedding));
   if (missing) {
     await backfillEmbeddings();
   }
   const vector = queryVector || (await embedQuery(query));
-  return memoryStore.rankMemories(query, vector);
+  return memoryStore.recallMemories(query, vector);
 }
 
-async function retrieveDocumentChunks(queryVector) {
+async function retrieveDocumentChunks(query, queryVector) {
   if (!documentStore || !documentStore.chunkCount()) return [];
-  return documentStore.rankChunks(queryVector);
+  return documentStore.rankChunks(queryVector, { query });
 }
 
 function publicCitation(item) {
@@ -833,6 +1083,12 @@ function publicCitation(item) {
     section: item.section || item.heading || item.pageLabel || "",
     similarity: item.similarity,
     snippet: item.snippet,
+    lexicalScore: item.lexicalScore,
+    bm25: item.bm25,
+    lexicalRank: item.lexicalRank,
+    vectorRank: item.vectorRank,
+    rrfScore: item.rrfScore,
+    matchMode: item.matchMode,
   };
 }
 
@@ -882,8 +1138,8 @@ function publicState() {
           stored: false,
         }
       : null,
-    model: MODEL,
-    embeddingModel: EMBED_MODEL,
+    model: chatModel,
+    embeddingModel: embeddingModelName(),
     encryption: encryptionStatus(),
     storage: {
       conversations: STORE_PATH,
@@ -904,7 +1160,7 @@ async function modelReply(messages, options) {
     method: "POST",
     timeoutMs: (options && options.timeoutMs) || 180000,
     body: {
-      model: MODEL,
+      model: chatModel,
       stream: false,
       options: {
         temperature: options && options.temperature != null ? options.temperature : 0.2,
@@ -998,7 +1254,7 @@ async function readFullDocumentWithModel(extracted) {
   };
 }
 
-async function chatWithModel(conversation, userText, memories, citations, documentRead) {
+function buildChatMessages(conversation, userText, memories, citations, documentRead) {
   const history = conversation.messages.slice(-MAX_HISTORY).map((msg) => ({
     role: msg.role,
     content: msg.content,
@@ -1025,7 +1281,7 @@ async function chatWithModel(conversation, userText, memories, citations, docume
         })
         .join("\n\n")
     : "(none retrieved)";
-  const messages = [
+  return [
     {
       role: "system",
       content:
@@ -1060,12 +1316,203 @@ async function chatWithModel(conversation, userText, memories, citations, docume
     ...history,
     { role: "user", content: userText },
   ];
+}
+
+async function chatWithModel(conversation, userText, memories, citations, documentRead) {
+  const messages = buildChatMessages(conversation, userText, memories, citations, documentRead);
   return modelReply(messages, {
     temperature: 0.4,
     numCtx: documentRead && documentRead.usedFullText ? 16384 : 8192,
     numPredict: 700,
     timeoutMs: 120000,
   });
+}
+
+function isAbortError(err) {
+  return Boolean(
+    err &&
+      (err.aborted ||
+        err.name === "AbortError" ||
+        err.code === "ABORT_ERR" ||
+        err.code === "ERR_ABORTED")
+  );
+}
+
+function sseHeaders() {
+  return {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  };
+}
+
+async function writeSse(res, event, data) {
+  if (!res || res.writableEnded || res.destroyed) return;
+  const payload = JSON.stringify(data);
+  const chunk = "event: " + event + "\ndata: " + payload + "\n\n";
+  const flushed = res.write(chunk);
+  if (!flushed) {
+    await new Promise((resolve) => res.once("drain", resolve));
+  }
+  if (typeof res.flush === "function") {
+    try {
+      res.flush();
+    } catch (err) {
+      // Some Node builds do not expose flush; the write already queued the event.
+    }
+  }
+}
+
+function chatReplyOptions(documentRead) {
+  return {
+    temperature: 0.4,
+    numCtx: documentRead && documentRead.usedFullText ? 16384 : 8192,
+    numPredict: 700,
+    timeoutMs: 120000,
+  };
+}
+
+function throwIfAborted(signal) {
+  if (signal && signal.aborted) {
+    const error = new Error("The chat stream was stopped.");
+    error.name = "AbortError";
+    error.aborted = true;
+    throw error;
+  }
+}
+
+async function streamOllamaChat(messages, options, onDelta, signal) {
+  const payload = {
+    model: chatModel,
+    stream: true,
+    options: {
+      temperature: options && options.temperature != null ? options.temperature : 0.4,
+      num_ctx: (options && options.numCtx) || 8192,
+      num_predict: (options && options.numPredict) || 700,
+    },
+    messages,
+  };
+  let assembled = "";
+
+  if (injectedStreamHandler) {
+    for await (const chunk of injectedStreamHandler(payload, { signal })) {
+      throwIfAborted(signal);
+      const delta =
+        typeof chunk === "string"
+          ? chunk
+          : chunk && chunk.delta != null
+            ? String(chunk.delta)
+            : "";
+      if (!delta) continue;
+      assembled += delta;
+      await onDelta(delta);
+    }
+    throwIfAborted(signal);
+    if (!assembled.trim()) {
+      throw new Error("Ollama returned an empty reply.");
+    }
+    return assembled.trim();
+  }
+
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => timeoutController.abort(), (options && options.timeoutMs) || 180000);
+  const onAbort = () => timeoutController.abort();
+  if (signal) {
+    if (signal.aborted) timeoutController.abort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+
+  try {
+    const response = await fetch(OLLAMA_URL + "/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: timeoutController.signal,
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      let json = null;
+      try {
+        json = text ? JSON.parse(text) : null;
+      } catch (err) {
+        json = { raw: text };
+      }
+      const detail = (json && (json.error || json.message)) || text || "HTTP " + response.status;
+      const error = new Error(String(detail));
+      error.status = response.status;
+      throw error;
+    }
+    if (!response.body) {
+      throw new Error("Ollama returned an empty stream.");
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      while (true) {
+        throwIfAborted(signal);
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let newline = buffer.indexOf("\n");
+        while (newline >= 0) {
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          newline = buffer.indexOf("\n");
+          if (!line) continue;
+          let json = null;
+          try {
+            json = JSON.parse(line);
+          } catch (err) {
+            continue;
+          }
+          if (json && json.error) {
+            throw new Error(String(json.error));
+          }
+          const delta = json && json.message && json.message.content ? String(json.message.content) : "";
+          if (!delta) continue;
+          assembled += delta;
+          await onDelta(delta);
+        }
+      }
+      const tail = buffer.trim();
+      if (tail) {
+        try {
+          const json = JSON.parse(tail);
+          const delta = json && json.message && json.message.content ? String(json.message.content) : "";
+          if (delta) {
+            assembled += delta;
+            await onDelta(delta);
+          }
+        } catch (err) {
+          // Ignore a trailing partial NDJSON line.
+        }
+      }
+    } finally {
+      try {
+        await reader.cancel();
+      } catch (err) {
+        // The upstream reader may already be closed after abort.
+      }
+    }
+  } catch (err) {
+    if (signal && signal.aborted) {
+      const abortError = new Error("The chat stream was stopped.");
+      abortError.name = "AbortError";
+      abortError.aborted = true;
+      throw abortError;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener("abort", onAbort);
+  }
+
+  if (!assembled.trim()) {
+    throw new Error("Ollama returned an empty reply.");
+  }
+  return assembled.trim();
 }
 
 async function storeParsedDocument(parsed, byteSize) {
@@ -1079,7 +1526,7 @@ async function storeParsedDocument(parsed, byteSize) {
       text: chunk.text,
       embeddingBlob: encodeEmbedding(vector),
       embeddingDim: vector.length,
-      embeddingModel: EMBED_MODEL,
+      embeddingModel: embeddingModelName(),
     });
   }
   return documentStore.insertDocument({
@@ -1130,6 +1577,8 @@ async function handleChat(body) {
 
     const factSource = typed;
     let addedMemories = [];
+    let memoriesMerged = [];
+    let memoriesSuperseded = [];
     if (factSource) {
       const heuristicFacts = extractHeuristicFacts(factSource);
       let modelFacts = [];
@@ -1138,13 +1587,16 @@ async function handleChat(body) {
       } catch (err) {
         modelFacts = [];
       }
-      addedMemories = await upsertMemories([...heuristicFacts, ...modelFacts], factSource);
+      const written = await upsertMemories([...heuristicFacts, ...modelFacts], factSource);
+      addedMemories = written.added;
+      memoriesMerged = written.memories_merged;
+      memoriesSuperseded = written.memories_superseded;
     }
     saveStore(store);
     const queryVector = await embedQuery(text);
     const retrieval = await retrieveMemories(text, queryVector);
     const memories = retrieval.used;
-    const citedChunks = await retrieveDocumentChunks(queryVector);
+    const citedChunks = await retrieveDocumentChunks(text, queryVector);
     const citations = citedChunks.map(publicCitation);
     let fullRead = null;
     try {
@@ -1219,6 +1671,8 @@ async function handleChat(body) {
         usedMemories,
         usedCitations: citations,
         documentRead,
+        memories_merged: memoriesMerged,
+        memories_superseded: memoriesSuperseded,
         ranking: {
           weights: retrieval.weights,
           considered: retrieval.ranked.length,
@@ -1239,6 +1693,8 @@ async function handleChat(body) {
         document: storedDocument,
         documentRead,
         addedMemories,
+        memories_merged: memoriesMerged,
+        memories_superseded: memoriesSuperseded,
         usedMemories,
         usedCitations: citations,
         conversations: store.conversations.map(conversationSummary),
@@ -1250,6 +1706,282 @@ async function handleChat(body) {
       throw err;
     }
   });
+}
+
+function publicChatSummary(conversation) {
+  return {
+    id: conversation.id,
+    title: conversation.title,
+    createdAt: conversation.createdAt,
+    updatedAt: conversation.updatedAt,
+    messageCount: conversation.messages.length,
+    messages: conversation.messages,
+  };
+}
+
+async function handleChatStream(body, req, res, signal, startSse) {
+  await requireEmbeddingHealth();
+  const attached = body && body.file ? body.file : null;
+  const typed = String((body && body.message) || "").trim();
+  if (!typed && !attached) {
+    const error = new Error("Message is empty.");
+    error.status = 400;
+    throw error;
+  }
+  const text = typed || DEFAULT_ATTACH_PROMPT;
+  let extracted = null;
+  if (attached) {
+    extracted = extractDocumentText(attached.filename, attached.buffer);
+  }
+  const displayText = attached
+    ? "Attached " + extracted.filename + (typed ? "\n" + typed : "\n" + DEFAULT_ATTACH_PROMPT)
+    : text;
+
+  const conversationId = (body && body.conversationId) || store.activeConversationId;
+  return withStore(async () => {
+    let conversation = conversationId ? getConversation(conversationId) : null;
+    if (!conversation) conversation = ensureActiveConversation();
+    store.activeConversationId = conversation.id;
+
+    const userMessage = {
+      id: randomUUID(),
+      role: "user",
+      content: displayText,
+      createdAt: nowIso(),
+    };
+    conversation.messages.push(userMessage);
+    if (conversation.messages.filter((m) => m.role === "user").length === 1) {
+      conversation.title = titleFromMessage(attached ? extracted.filename : text);
+    }
+    conversation.updatedAt = nowIso();
+
+    const factSource = typed;
+    let addedMemories = [];
+    let memoriesMerged = [];
+    let memoriesSuperseded = [];
+    if (factSource) {
+      const heuristicFacts = extractHeuristicFacts(factSource);
+      let modelFacts = [];
+      try {
+        modelFacts = await extractFactsWithModel(factSource);
+      } catch (err) {
+        modelFacts = [];
+      }
+      const written = await upsertMemories([...heuristicFacts, ...modelFacts], factSource);
+      addedMemories = written.added;
+      memoriesMerged = written.memories_merged;
+      memoriesSuperseded = written.memories_superseded;
+    }
+    saveStore(store);
+    throwIfAborted(signal);
+
+    const queryVector = await embedQuery(text);
+    const retrieval = await retrieveMemories(text, queryVector);
+    const memories = retrieval.used;
+    const citedChunks = await retrieveDocumentChunks(text, queryVector);
+    const citations = citedChunks.map(publicCitation);
+    const ranking = {
+      weights: retrieval.weights,
+      considered: retrieval.ranked.length,
+      related: (retrieval.related || []).length,
+      documents: citations.length,
+    };
+
+    await startSse();
+    await writeSse(res, "recall", {
+      conversationId: conversation.id,
+      chat: publicChatSummary(conversation),
+      userMessage,
+      usedMemories: memories,
+      usedCitations: citations,
+      ranking,
+      memories_saved: addedMemories,
+      memories_merged: memoriesMerged,
+      memories_superseded: memoriesSuperseded,
+      memoryCount: memoryStore.listPublic().length,
+    });
+    throwIfAborted(signal);
+
+    let fullRead = null;
+    try {
+      if (extracted) {
+        pendingDocumentRead = {
+          filename: extracted.filename,
+          characters: extracted.text.length,
+        };
+        fullRead = await readFullDocumentWithModel(extracted);
+      }
+      throwIfAborted(signal);
+      const documentReadForModel = fullRead
+        ? {
+            filename: extracted.filename,
+            characters: fullRead.characters,
+            sections: fullRead.sections,
+            notes: fullRead.notes,
+            usedFullText: Boolean(fullRead.usedFullText),
+          }
+        : null;
+      const messages = buildChatMessages(conversation, text, memories, citedChunks, documentReadForModel);
+      const replyBody = await streamOllamaChat(
+        messages,
+        chatReplyOptions(documentReadForModel),
+        async (delta) => {
+          throwIfAborted(signal);
+          await writeSse(res, "token", { delta });
+        },
+        signal
+      );
+      throwIfAborted(signal);
+      let storedDocument = null;
+      if (extracted) {
+        const parsed = parseDocument(attached.filename, attached.buffer);
+        storedDocument = await storeParsedDocument(parsed, attached.buffer.length);
+      }
+      const reply = extracted
+        ? "I read the full document " +
+          extracted.filename +
+          " (" +
+          fullRead.characters +
+          " characters, " +
+          fullRead.sections +
+          " section" +
+          (fullRead.sections === 1 ? "" : "s") +
+          ") before storing " +
+          storedDocument.chunkCount +
+          " overlapping chunks.\n\n" +
+          replyBody
+        : replyBody;
+      const recalledAt = nowIso();
+      const boosted = memoryStore.recordRecalls(
+        memories.map((item) => item.id),
+        recalledAt
+      );
+      const boostedById = new Map(boosted.map((item) => [item.id, item]));
+      const usedMemories = memories.map((item) => {
+        const latest = boostedById.get(item.id);
+        if (!latest) return item;
+        return {
+          ...item,
+          recallCount: latest.recallCount,
+          lastRecalledAt: latest.lastRecalledAt,
+        };
+      });
+      const documentRead = extracted
+        ? {
+            filename: extracted.filename,
+            characters: fullRead.characters,
+            sections: fullRead.sections,
+            modelReads: fullRead.modelReads,
+            coveredChars: fullRead.coveredChars,
+            storedAfterRead: true,
+            chunkCount: storedDocument.chunkCount,
+            documentId: storedDocument.id,
+          }
+        : null;
+      const assistantMessage = {
+        id: randomUUID(),
+        role: "assistant",
+        content: reply,
+        createdAt: nowIso(),
+        memoriesUsed: usedMemories.map((item) => item.id),
+        usedMemories,
+        usedCitations: citations,
+        documentRead,
+        memories_merged: memoriesMerged,
+        memories_superseded: memoriesSuperseded,
+        ranking,
+      };
+      conversation.messages.push(assistantMessage);
+      conversation.updatedAt = nowIso();
+      pendingDocumentRead = null;
+      saveStore(store);
+
+      const donePayload = {
+        chat: publicChatSummary(conversation),
+        message: assistantMessage,
+        memories_saved: addedMemories,
+        memories_merged: memoriesMerged,
+        memories_superseded: memoriesSuperseded,
+        memoryCount: memoryStore.listPublic().length,
+        conversationId: conversation.id,
+        userMessage,
+        assistantMessage,
+        memories: memoryStore.listPublic(),
+        documents: documentStore.listPublic(),
+        document: storedDocument,
+        documentRead,
+        addedMemories,
+        usedMemories,
+        usedCitations: citations,
+        conversations: store.conversations.map(conversationSummary),
+      };
+      await writeSse(res, "done", donePayload);
+      if (!res.writableEnded) res.end();
+      return donePayload;
+    } catch (err) {
+      pendingDocumentRead = null;
+      conversation.updatedAt = nowIso();
+      saveStore(store);
+      if (isAbortError(err) || (signal && signal.aborted)) {
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            res.end();
+          } catch (endErr) {
+            // The client already closed the stream.
+          }
+        }
+        return { aborted: true, conversationId: conversation.id, userMessage };
+      }
+      throw err;
+    }
+  });
+}
+
+async function handleChatStreamRequest(req, res) {
+  const abort = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) abort.abort();
+  };
+  req.on("aborted", onClose);
+  res.on("close", onClose);
+
+  let started = false;
+  try {
+    const body = await readChatRequest(req);
+    await handleChatStream(body, req, res, abort.signal, async () => {
+      if (started || res.headersSent) return;
+      res.writeHead(200, sseHeaders());
+      if (typeof res.flushHeaders === "function") res.flushHeaders();
+      if (res.socket) res.socket.setNoDelay(true);
+      started = true;
+    });
+  } catch (err) {
+    if (isAbortError(err) || abort.signal.aborted) {
+      if (started && !res.writableEnded) {
+        try {
+          res.end();
+        } catch (endErr) {
+          // The client already closed the stream.
+        }
+      } else if (!res.headersSent) {
+        res.writeHead(499, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ error: "The chat stream was stopped." }));
+      }
+      return;
+    }
+    if (started) {
+      await writeSse(res, "error", {
+        error: err.message || "Unexpected server error",
+        health: err.health || undefined,
+      });
+      if (!res.writableEnded) res.end();
+      return;
+    }
+    throw err;
+  } finally {
+    req.off("close", onClose);
+    res.off("close", onClose);
+  }
 }
 
 async function ingestDocument(req) {
@@ -1268,39 +2000,20 @@ async function addMemoryFromBody(body) {
     error.status = 400;
     throw error;
   }
-  const existing = memoryStore.findDuplicate(text);
-  const vector = await embedDocument(text);
-  if (existing) {
-    const classified = classifyMemory(text, body.type || existing.type);
-    const updated = memoryStore.updateRow(existing.id, {
-      text: preferMemoryText(existing.text, text),
-      source: body.source || existing.source || "manual",
-      updatedAt: nowIso(),
-      tags: Array.isArray(body.tags) && body.tags.length ? parseTags(body.tags) : classified.tags,
-      type: body.type || existing.type || classified.type,
-      importance: body.importance == null ? existing.baseImportance || existing.importance : body.importance,
-      baseImportance: body.importance == null ? existing.baseImportance || existing.importance : body.importance,
-      recallCount: existing.recallCount,
-      lastRecalledAt: existing.lastRecalledAt,
-      embeddingBlob: encodeEmbedding(vector),
-      embeddingDim: vector.length,
-      embeddingModel: EMBED_MODEL,
-    });
-    return { memory: updated, memories: memoryStore.listPublic(), updated: true };
-  }
-  const record = buildMemoryRecord(
-    {
-      text,
-      source: (body && body.source) || "manual",
-      type: body && body.type,
-      tags: body && body.tags,
-      importance: body && body.importance,
-    },
-    vector,
-    EMBED_MODEL
-  );
-  const memory = memoryStore.insertMemory(record);
-  return { memory, memories: memoryStore.listPublic(), updated: false };
+  const written = await writeBackMemory({
+    text,
+    source: (body && body.source) || "manual",
+    type: body && body.type,
+    tags: body && body.tags,
+    importance: body && body.importance,
+  });
+  return {
+    memory: written.memory,
+    memories: memoryStore.listPublic(),
+    updated: Boolean(written.merged),
+    memories_merged: written.memories_merged,
+    memories_superseded: written.memories_superseded,
+  };
 }
 
 async function editMemory(id, body) {
@@ -1347,7 +2060,7 @@ async function editMemory(id, body) {
     lastRecalledAt: existing.lastRecalledAt,
     embeddingBlob: encodeEmbedding(vector),
     embeddingDim: vector.length,
-    embeddingModel: EMBED_MODEL,
+    embeddingModel: embeddingModelName(),
   });
   return { memory, memories: memoryStore.listPublic() };
 }
@@ -1368,7 +2081,7 @@ function buildExport() {
       algorithm: "AES-256-GCM",
       keyProtection: "Windows DPAPI CurrentUser",
     },
-    memories: memoryStore.listPublic().map((memory) => ({
+    memories: memoryStore.listPublic({ includeSuperseded: true }).map((memory) => ({
       id: memory.id,
       text: memory.text,
       type: memory.type,
@@ -1383,6 +2096,11 @@ function buildExport() {
       createdAt: memory.createdAt,
       updatedAt: memory.updatedAt,
       embedding: memory.embedding,
+      status: memory.status,
+      supersededBy: memory.supersededBy,
+      supersededAt: memory.supersededAt,
+      supersedeReason: memory.supersedeReason,
+      supersedes: memory.supersedes,
     })),
     conversations: store.conversations.map((conversation) => ({
       id: conversation.id,
@@ -1394,6 +2112,314 @@ function buildExport() {
     documents: documentStore ? documentStore.listExport() : [],
     activeConversationId: store.activeConversationId,
   };
+}
+
+function importError(message) {
+  const error = new Error(message);
+  error.status = 400;
+  return error;
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function requireStringId(value, label) {
+  const id = String(value || "").trim();
+  if (!id) throw importError(label + " is missing an id.");
+  return id;
+}
+
+function normalizeImportPayload(body) {
+  if (!isPlainObject(body)) throw importError("Import payload must be a JSON object.");
+  const modeRaw = body.mode == null || body.mode === "" ? "merge" : String(body.mode).trim().toLowerCase();
+  if (modeRaw !== "merge" && modeRaw !== "replace") {
+    throw importError('Import mode must be "merge" or "replace".');
+  }
+  if (modeRaw === "replace" && body.confirm !== REPLACE_CONFIRM) {
+    throw importError('Replace import requires an explicit confirmation payload: { "confirm": "REPLACE" }.');
+  }
+  const source = isPlainObject(body.payload) ? body.payload : body;
+  if (source.memories != null && !Array.isArray(source.memories)) throw importError("memories must be an array.");
+  const chats = source.chats != null ? source.chats : source.conversations;
+  if (source.chats != null && !Array.isArray(source.chats)) throw importError("chats must be an array.");
+  if (source.conversations != null && !Array.isArray(source.conversations)) {
+    throw importError("conversations must be an array.");
+  }
+  if (source.documents != null && !Array.isArray(source.documents)) throw importError("documents must be an array.");
+  if (source.document_chunks != null && !Array.isArray(source.document_chunks)) {
+    throw importError("document_chunks must be an array.");
+  }
+  const memories = Array.isArray(source.memories) ? source.memories : [];
+  const conversations = Array.isArray(chats) ? chats : [];
+  const documents = Array.isArray(source.documents) ? source.documents : [];
+  const documentChunks = Array.isArray(source.document_chunks) ? source.document_chunks : [];
+  if (!memories.length && !conversations.length && !documents.length && !documentChunks.length && modeRaw !== "replace") {
+    throw importError("Import payload must include chats, memories, documents, or document_chunks.");
+  }
+  for (const memory of memories) {
+    if (!isPlainObject(memory)) throw importError("Each memory must be an object.");
+    requireStringId(memory.id, "Memory");
+    if (typeof memory.text !== "string" || !String(memory.text).trim()) {
+      throw importError("Each memory must include text.");
+    }
+    const status = memory.status == null || memory.status === "" ? "active" : String(memory.status);
+    if (status !== "active" && status !== "superseded") {
+      throw importError("Memory status must be active or superseded.");
+    }
+  }
+  for (const conversation of conversations) {
+    if (!isPlainObject(conversation)) throw importError("Each chat must be an object.");
+    requireStringId(conversation.id, "Chat");
+    if (conversation.messages != null && !Array.isArray(conversation.messages)) {
+      throw importError("Chat messages must be an array.");
+    }
+    for (const message of conversation.messages || []) {
+      if (!isPlainObject(message)) throw importError("Each chat message must be an object.");
+      if (message.content != null && typeof message.content !== "string") {
+        throw importError("Chat message content must be a string.");
+      }
+    }
+  }
+  for (const document of documents) {
+    if (!isPlainObject(document)) throw importError("Each document must be an object.");
+    requireStringId(document.id, "Document");
+    if (typeof document.filename !== "string" || !String(document.filename).trim()) {
+      throw importError("Each document must include a filename.");
+    }
+    if (document.chunks != null && !Array.isArray(document.chunks)) {
+      throw importError("Document chunks must be an array.");
+    }
+    for (const chunk of document.chunks || []) {
+      if (!isPlainObject(chunk)) throw importError("Each document chunk must be an object.");
+      if (typeof chunk.text !== "string") throw importError("Each document chunk must include text.");
+    }
+  }
+  for (const chunk of documentChunks) {
+    if (!isPlainObject(chunk)) throw importError("Each document chunk must be an object.");
+    requireStringId(chunk.id, "Document chunk");
+    if (!chunk.documentId && !chunk.document_id) throw importError("Each document chunk must include documentId.");
+    if (typeof chunk.text !== "string") throw importError("Each document chunk must include text.");
+  }
+  return {
+    mode: modeRaw,
+    memories,
+    conversations,
+    documents,
+    documentChunks,
+    activeConversationId: source.activeConversationId || null,
+  };
+}
+
+function importedVector(record) {
+  if (Array.isArray(record && record.vector) && record.vector.length) return record.vector;
+  if (Array.isArray(record && record.embedding) && record.embedding.length && typeof record.embedding[0] === "number") {
+    return record.embedding;
+  }
+  return null;
+}
+
+function importedEmbeddingModel(record) {
+  if (record && record.embedding && typeof record.embedding === "object" && record.embedding.model) {
+    return record.embedding.model;
+  }
+  return (record && (record.embeddingModel || record.embedding_model)) || null;
+}
+
+async function ensureImportedEmbedding(text, record) {
+  const vector = importedVector(record);
+  const model = importedEmbeddingModel(record);
+  if (vector && model === embeddingModelName()) {
+    return { vector, reused: true };
+  }
+  return { vector: await embedDocument(text), reused: false };
+}
+
+function existingIds(list, getter) {
+  return new Set((list || []).map(getter).filter(Boolean));
+}
+
+async function importStore(body) {
+  const parsed = normalizeImportPayload(body);
+  const preparedMemories = [];
+  for (const memory of parsed.memories) {
+    const text = normalizeFact(memory.text);
+    if (!text) throw importError("Each memory must include text.");
+    const embedded = await ensureImportedEmbedding(text, memory);
+    preparedMemories.push({ memory, text, vector: embedded.vector });
+  }
+  const documentsById = new Map();
+  for (const document of parsed.documents) {
+    documentsById.set(document.id, {
+      ...document,
+      chunks: Array.isArray(document.chunks) ? document.chunks.slice() : [],
+    });
+  }
+  for (const chunk of parsed.documentChunks) {
+    const documentId = chunk.documentId || chunk.document_id;
+    if (!documentsById.has(documentId)) {
+      throw importError("document_chunks references an unknown documentId.");
+    }
+    documentsById.get(documentId).chunks.push(chunk);
+  }
+  const preparedDocuments = [];
+  for (const document of documentsById.values()) {
+    const chunks = [];
+    for (const chunk of document.chunks || []) {
+      const embedded = await ensureImportedEmbedding(chunk.text, chunk);
+      chunks.push({ chunk, vector: embedded.vector });
+    }
+    preparedDocuments.push({ document, chunks });
+  }
+
+  return withStore(async () => {
+    const summary = {
+      mode: parsed.mode,
+      imported: { memories: 0, chats: 0, documents: 0, chunks: 0 },
+      skipped: { memories: 0, chats: 0, documents: 0, chunks: 0 },
+    };
+    if (parsed.mode === "replace") {
+      if (documentStore) documentStore.clearAll();
+      memoryStore.clearAll();
+      store.conversations = [];
+      store.memories = [];
+      store.activeConversationId = null;
+      store.migratedToSqlite = true;
+    }
+    const memoryIds = existingIds(memoryStore.listRows(), (row) => row.id);
+    const chatIds = existingIds(store.conversations, (item) => item.id);
+    const documentIds = existingIds(documentStore.listPublic(), (item) => item.id);
+    const chunkIds = existingIds(documentStore.listRawChunks(), (item) => item.id);
+
+    for (const item of preparedMemories) {
+      const memory = item.memory;
+      if (parsed.mode === "merge" && memoryIds.has(memory.id)) {
+        summary.skipped.memories += 1;
+        continue;
+      }
+      memoryStore.insertMemory(
+        buildMemoryRecord(
+          {
+            id: memory.id,
+            text: item.text,
+            source: memory.source || "",
+            createdAt: memory.createdAt || memory.created_at || nowIso(),
+            updatedAt: memory.updatedAt || memory.updated_at || memory.createdAt || nowIso(),
+            tags: memory.tags,
+            type: memory.type,
+            importance: memory.baseImportance != null ? memory.baseImportance : memory.importance,
+            recallCount: memory.recallCount || memory.recall_count || 0,
+            lastRecalledAt: memory.lastRecalledAt || memory.last_recalled_at || null,
+            status: memory.status || "active",
+            supersededBy: memory.supersededBy || memory.superseded_by || null,
+            supersededAt: memory.supersededAt || memory.superseded_at || null,
+            supersedeReason: memory.supersedeReason || memory.supersede_reason || null,
+          },
+          item.vector,
+          embeddingModelName()
+        )
+      );
+      memoryIds.add(memory.id);
+      summary.imported.memories += 1;
+    }
+
+    for (const conversation of parsed.conversations) {
+      if (parsed.mode === "merge" && chatIds.has(conversation.id)) {
+        summary.skipped.chats += 1;
+        continue;
+      }
+      store.conversations.push({
+        id: conversation.id,
+        title: conversation.title || "New chat",
+        createdAt: conversation.createdAt || conversation.created_at || nowIso(),
+        updatedAt: conversation.updatedAt || conversation.updated_at || conversation.createdAt || nowIso(),
+        messages: Array.isArray(conversation.messages)
+          ? conversation.messages.map((message) => ({
+              ...message,
+              id: message.id || randomUUID(),
+              role: message.role === "assistant" ? "assistant" : "user",
+              content: message.content || "",
+              createdAt: message.createdAt || message.created_at || nowIso(),
+            }))
+          : [],
+      });
+      chatIds.add(conversation.id);
+      summary.imported.chats += 1;
+    }
+
+    for (const item of preparedDocuments) {
+      const document = item.document;
+      if (parsed.mode === "merge" && documentIds.has(document.id)) {
+        summary.skipped.documents += 1;
+        summary.skipped.chunks += item.chunks.length;
+        continue;
+      }
+      const chunks = [];
+      for (const prepared of item.chunks) {
+        const chunk = prepared.chunk;
+        const chunkId = chunk.id || randomUUID();
+        if (parsed.mode === "merge" && chunkIds.has(chunkId)) {
+          summary.skipped.chunks += 1;
+          continue;
+        }
+        chunks.push({
+          id: chunkId,
+          index: chunk.index != null ? chunk.index : chunk.chunk_index,
+          heading: chunk.heading || "",
+          pageLabel: chunk.pageLabel || chunk.page_label || "",
+          text: chunk.text,
+          embeddingBlob: encodeEmbedding(prepared.vector),
+          embeddingDim: prepared.vector.length,
+          embeddingModel: embeddingModelName(),
+        });
+        chunkIds.add(chunkId);
+        summary.imported.chunks += 1;
+      }
+      documentStore.insertDocument({
+        id: document.id,
+        filename: document.filename,
+        mime: document.mime || "",
+        byteSize: document.byteSize || document.byte_size || 0,
+        createdAt: document.createdAt || document.created_at || nowIso(),
+        updatedAt: document.updatedAt || document.updated_at || document.createdAt || nowIso(),
+        chunks,
+      });
+      documentIds.add(document.id);
+      summary.imported.documents += 1;
+    }
+
+    if (parsed.activeConversationId && getConversation(parsed.activeConversationId)) {
+      store.activeConversationId = parsed.activeConversationId;
+    } else if (!store.activeConversationId && store.conversations.length) {
+      store.activeConversationId = store.conversations[0].id;
+    }
+
+    memoryStore.lexicalIndex.hydrateMemories(memoryStore.listRows());
+    if (documentStore) documentStore.hydrateLexicalChunks();
+
+    return {
+      ok: true,
+      ...summary,
+      memories: memoryStore.listPublic({ includeSuperseded: true }),
+      conversations: store.conversations.map(conversationSummary),
+      documents: documentStore.listPublic(),
+      fts: {
+        memories: memoryStore.lexicalIndex.memoryCount(),
+        chunks: memoryStore.lexicalIndex.chunkCount(),
+      },
+    };
+  });
+}
+
+async function readImportBody(req) {
+  const rawBuffer = await readRawBody(req, MAX_IMPORT_BYTES);
+  const raw = rawBuffer.toString("utf8");
+  if (!raw) throw importError("Import payload is empty.");
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    throw importError("Invalid JSON");
+  }
 }
 
 function evalModeFromBody(body) {
@@ -1624,7 +2650,7 @@ async function backfillEmbeddings() {
   }
   let updated = 0;
   for (const row of memoryStore.listRows()) {
-    if (decodeEmbedding(row.embedding) && row.embedding_model === EMBED_MODEL) continue;
+    if (decodeEmbedding(row.embedding) && row.embedding_model === embeddingModelName()) continue;
     const vector = await embedDocument(row.text);
     memoryStore.updateRow(row.id, {
       text: row.text,
@@ -1638,7 +2664,7 @@ async function backfillEmbeddings() {
       lastRecalledAt: row.last_recalled_at,
       embeddingBlob: encodeEmbedding(vector),
       embeddingDim: vector.length,
-      embeddingModel: EMBED_MODEL,
+      embeddingModel: embeddingModelName(),
     });
     updated += 1;
   }
@@ -1654,6 +2680,7 @@ function initStorage() {
   collapseDuplicateNameMemories(store);
   memoryStore = openMemoryStore(DB_PATH, { crypto: cryptoStore });
   documentStore = openDocumentStore(memoryStore, { crypto: cryptoStore });
+  loadPersistedModels();
 }
 
 const server = http.createServer(async (req, res) => {
@@ -1669,6 +2696,26 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && url.pathname === "/api/export") {
       sendExport(res);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/models") {
+      sendJson(res, 200, await listOllamaModels());
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/settings/models") {
+      const body = await readBody(req);
+      sendJson(res, 200, await updateModelSettings(body));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/settings/reembed") {
+      const result = await withStore(async () => reembedAll());
+      sendJson(res, 200, result);
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/import") {
+      const body = await readImportBody(req);
+      const result = await importStore(body);
+      sendJson(res, 200, result);
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/eval/latest") {
@@ -1726,12 +2773,41 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, result);
       return;
     }
+    if (req.method === "GET" && url.pathname === "/api/graph") {
+      const includeSuperseded = parseIncludeSuperseded(url.searchParams.get("includeSuperseded"));
+      const minSimilarity = parseMinSimilarity(url.searchParams.get("minSimilarity"));
+      sendJson(
+        res,
+        200,
+        buildGraph(memoryStore, documentStore, {
+          includeSuperseded,
+          minSimilarity,
+        })
+      );
+      return;
+    }
     if (req.method === "GET" && url.pathname === "/api/memories") {
-      sendJson(res, 200, { memories: memoryStore.listPublic() });
+      const includeSuperseded = url.searchParams.get("includeSuperseded") === "1" || url.searchParams.get("includeSuperseded") === "true";
+      sendJson(res, 200, { memories: memoryStore.listPublic({ includeSuperseded }) });
+      return;
+    }
+    if (req.method === "POST" && /^\/api\/memories\/[^/]+\/restore$/.test(url.pathname)) {
+      const id = decodeURIComponent(url.pathname.split("/")[3]);
+      const result = await withStore(async () => {
+        const existing = memoryStore.getPublic(id);
+        if (!existing) {
+          const error = new Error("Memory not found.");
+          error.status = 404;
+          throw error;
+        }
+        const memory = memoryStore.restoreMemory(id);
+        return { memory, memories: memoryStore.listPublic({ includeSuperseded: true }) };
+      });
+      sendJson(res, 200, result);
       return;
     }
     if (req.method === "GET" && url.pathname.startsWith("/api/memories/")) {
-      const id = decodeURIComponent(url.pathname.slice("/api/memories/".length));
+      const id = decodeURIComponent(url.pathname.slice("/api/memories/".length).split("/")[0]);
       const memory = memoryStore.getPublic(id);
       if (!memory) {
         sendJson(res, 404, { error: "Memory not found." });
@@ -1747,7 +2823,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if ((req.method === "PATCH" || req.method === "PUT") && url.pathname.startsWith("/api/memories/")) {
-      const id = decodeURIComponent(url.pathname.slice("/api/memories/".length));
+      const id = decodeURIComponent(url.pathname.slice("/api/memories/".length).split("/")[0]);
       const body = await readBody(req);
       const result = await withStore(async () => editMemory(id, body));
       sendJson(res, 200, result);
@@ -1785,7 +2861,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.method === "DELETE" && url.pathname.startsWith("/api/memories/")) {
-      const id = decodeURIComponent(url.pathname.slice("/api/memories/".length));
+      const id = decodeURIComponent(url.pathname.slice("/api/memories/".length).split("/")[0]);
       const result = await withStore(async () => {
         const removed = memoryStore.deleteMemory(id);
         if (!removed) {
@@ -1802,6 +2878,10 @@ const server = http.createServer(async (req, res) => {
       const body = await readChatRequest(req);
       const result = await handleChat(body);
       sendJson(res, 200, result);
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/chat/stream") {
+      await handleChatStreamRequest(req, res);
       return;
     }
     if (req.method === "GET") {
@@ -1835,8 +2915,8 @@ async function boot() {
   const leftovers = leftoverUnencryptedBackups();
   server.listen(PORT, HOST, () => {
     console.log("Mnemos is running at http://" + HOST + ":" + PORT);
-    console.log("Chat model: " + MODEL);
-    console.log("Embedding model: " + EMBED_MODEL);
+    console.log("Chat model: " + chatModel);
+    console.log("Embedding model: " + embeddingModelName());
     console.log("Conversations: " + STORE_PATH);
     console.log("Memories: " + DB_PATH);
     console.log("Documents: encrypted chunks in " + DB_PATH);

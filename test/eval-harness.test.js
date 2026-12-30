@@ -16,6 +16,7 @@ const {
 const {
   looksAbstaining,
   scoreCase,
+  scoreContradiction,
   summarize,
   reciprocalRank,
 } = require("../eval/metrics");
@@ -179,18 +180,73 @@ describe("Mnemos eval metrics", () => {
     assert.equal(abstain.detail.falsePositive, false);
     assert.equal(abstain.groundedness.pass, true);
   });
+
+  it("scores contradiction freshness when a stale fact is replaced", () => {
+    const fresh = scoreCase(
+      {
+        id: "contradiction-commute",
+        category: "contradiction",
+        query: "How does Avery commute now?",
+        expect: {
+          kind: "contradiction",
+          memoryId: "m-commute-current",
+          staleMemoryId: "m-commute",
+          memoryTextIncludes: ["bicycle"],
+          forbiddenMemoryTextIncludes: ["ferry"],
+          facts: ["bicycle"],
+          forbiddenFacts: ["ferry"],
+        },
+      },
+      {
+        retrieval: {
+          memories: [{ id: "m-commute-current", text: "The user now commutes by bicycle along the canal path." }],
+          citations: [],
+        },
+        reply: "Avery now commutes by bicycle along the canal path.",
+      }
+    );
+    assert.equal(fresh.detail.pass, true);
+    assert.equal(fresh.pass, true);
+
+    const stale = scoreContradiction(
+      {
+        expect: {
+          kind: "contradiction",
+          memoryId: "m-commute-current",
+          staleMemoryId: "m-commute",
+          forbiddenMemoryTextIncludes: ["ferry"],
+        },
+      },
+      {
+        retrieval: {
+          memories: [
+            { id: "m-commute-current", text: "The user now commutes by bicycle along the canal path." },
+            { id: "m-commute", text: "The user commutes by ferry from the east pier." },
+          ],
+        },
+      }
+    );
+    assert.equal(stale.staleRetrieved, true);
+    assert.equal(stale.pass, false);
+
+    const summary = summarize([fresh]);
+    assert.equal(summary.contradictionFreshnessRate, 1);
+  });
 });
 
 describe("Mnemos eval fixtures and reports", () => {
   it("loads a synthetic dataset with four categories and readable fixtures", () => {
     generateFixtures();
     const dataset = loadDataset();
-    assert.ok(dataset.cases.length >= 15 && dataset.cases.length <= 20);
+    assert.ok(dataset.cases.length >= 18 && dataset.cases.length <= 28);
     const categories = new Set(dataset.cases.map((item) => item.category));
     assert.deepEqual(
       [...categories].sort(),
-      ["document", "lifecycle", "memory-recall", "unanswerable"]
+      ["contradiction", "document", "exact-identifier", "lifecycle", "memory-recall", "unanswerable"]
     );
+    assert.ok(Array.isArray(dataset.writebacks) && dataset.writebacks.length >= 3);
+    assert.ok(Array.isArray(dataset.contradictionMemories) && dataset.contradictionMemories.length >= 2);
+    assert.equal(JSON.stringify(dataset).includes("Marcel"), false);
     const pdfPath = path.join(ROOT, "eval", "fixtures", "harbor-berth-manual.pdf");
     const parsed = parseDocument("harbor-berth-manual.pdf", fs.readFileSync(pdfPath));
     assert.match(parsed.text, /C-14/);

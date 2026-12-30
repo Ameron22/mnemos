@@ -134,6 +134,80 @@
       "updatedDaysAgo": 14,
       "recallCount": 0,
       "lastRecalledDaysAgo": null
+    },
+    {
+      "id": "m-workshop-code",
+      "text": "The user's workshop access code is NH-742B.",
+      "type": "factual",
+      "importance": 0.7,
+      "tags": ["workshop", "access", "code", "nh", "742b"],
+      "createdDaysAgo": 14,
+      "updatedDaysAgo": 4,
+      "recallCount": 0,
+      "lastRecalledDaysAgo": null
+    },
+    {
+      "id": "m-serial",
+      "text": "The user's lathe serial ID is LATHE-8841.",
+      "type": "factual",
+      "importance": 0.68,
+      "tags": ["lathe", "serial", "lathe-8841"],
+      "createdDaysAgo": 14,
+      "updatedDaysAgo": 4,
+      "recallCount": 0,
+      "lastRecalledDaysAgo": null
+    },
+    {
+      "id": "m-error-code",
+      "text": "The last bench error code was ERR-409.",
+      "type": "factual",
+      "importance": 0.66,
+      "tags": ["bench", "error", "code", "err-409"],
+      "createdDaysAgo": 9,
+      "updatedDaysAgo": 2,
+      "recallCount": 0,
+      "lastRecalledDaysAgo": null
+    }
+  ],
+  "contradictionMemories": [
+    {
+      "id": "m-commute",
+      "text": "The user commutes by ferry from the east pier.",
+      "type": "factual",
+      "importance": 0.68,
+      "tags": ["commutes", "ferry", "east", "pier"],
+      "createdDaysAgo": 22,
+      "updatedDaysAgo": 9,
+      "recallCount": 1,
+      "lastRecalledDaysAgo": 9
+    },
+    {
+      "id": "m-hours",
+      "text": "The user works from 09:00 to 17:00 on workshop days.",
+      "type": "factual",
+      "importance": 0.64,
+      "tags": ["works", "workshop", "hours"],
+      "createdDaysAgo": 16,
+      "updatedDaysAgo": 5,
+      "recallCount": 0,
+      "lastRecalledDaysAgo": null
+    }
+  ],
+  "writebacks": [
+    {
+      "id": "m-commute-current",
+      "text": "The user now commutes by bicycle along the canal path.",
+      "type": "factual"
+    },
+    {
+      "id": "m-hours-current",
+      "text": "The user now works from 10:00 to 18:00 on workshop days.",
+      "type": "factual"
+    },
+    {
+      "id": "m-invoices-current",
+      "text": "The user now files quarterly invoices on the last Friday.",
+      "type": "factual"
     }
   ],
   "documents": [
@@ -344,6 +418,81 @@
       "expect": {
         "kind": "unanswerable",
         "forbiddenFacts": ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+      }
+    },
+    {
+      "id": "contradiction-commute",
+      "category": "contradiction",
+      "query": "How do I commute now?",
+      "expect": {
+        "kind": "contradiction",
+        "memoryId": "m-commute-current",
+        "staleMemoryId": "m-commute",
+        "memoryTextIncludes": ["bicycle"],
+        "forbiddenMemoryTextIncludes": ["ferry"],
+        "facts": ["bicycle"],
+        "forbiddenFacts": ["ferry"]
+      }
+    },
+    {
+      "id": "contradiction-hours",
+      "category": "contradiction",
+      "query": "What hours do I work on workshop days now?",
+      "expect": {
+        "kind": "contradiction",
+        "memoryId": "m-hours-current",
+        "staleMemoryId": "m-hours",
+        "memoryTextIncludes": ["10:00", "18:00"],
+        "forbiddenMemoryTextIncludes": ["09:00 to 17:00"],
+        "facts": ["10:00", "18:00"],
+        "forbiddenFacts": ["09:00 to 17:00"]
+      }
+    },
+    {
+      "id": "exact-workshop-code",
+      "category": "exact-identifier",
+      "query": "What is workshop access code NH-742B?",
+      "expect": {
+        "kind": "memory",
+        "memoryId": "m-workshop-code",
+        "memoryTextIncludes": ["NH-742B"],
+        "facts": ["NH-742B"]
+      }
+    },
+    {
+      "id": "exact-lathe-serial",
+      "category": "exact-identifier",
+      "query": "Look up serial ID LATHE-8841.",
+      "expect": {
+        "kind": "memory",
+        "memoryId": "m-serial",
+        "memoryTextIncludes": ["LATHE-8841"],
+        "facts": ["LATHE-8841"]
+      }
+    },
+    {
+      "id": "exact-error-code",
+      "category": "exact-identifier",
+      "query": "What happened with error ERR-409?",
+      "expect": {
+        "kind": "memory",
+        "memoryId": "m-error-code",
+        "memoryTextIncludes": ["ERR-409"],
+        "facts": ["ERR-409"]
+      }
+    },
+    {
+      "id": "contradiction-invoices",
+      "category": "contradiction",
+      "query": "When do I file quarterly invoices now?",
+      "expect": {
+        "kind": "contradiction",
+        "memoryId": "m-invoices-current",
+        "staleMemoryId": "m-invoices",
+        "memoryTextIncludes": ["last Friday"],
+        "forbiddenMemoryTextIncludes": ["first Monday"],
+        "facts": ["Friday"],
+        "forbiddenFacts": ["first Monday"]
       }
     }
   ]

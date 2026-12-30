@@ -58,27 +58,30 @@
           </button>
         </div>
         <button id="newChatBtn" class="primary" type="button">New chat</button>
-        <section class="privacy-panel" id="privacyPanel" aria-label="Privacy">
-          <div class="privacy-heading">
-            <h2>Privacy</h2>
-            <span id="privacyBadge" class="privacy-badge">Checking encryption…</span>
-          </div>
-          <p id="privacyDetail" class="privacy-detail">AES-256-GCM at rest. Master key protected with Windows DPAPI.</p>
-          <div class="privacy-actions">
-            <button id="exportBtn" class="ghost" type="button">Export JSON</button>
-            <button id="wipeBtn" class="danger" type="button">Wipe all data</button>
-          </div>
-          <div id="wipeConfirm" class="wipe-confirm hidden">
-            <p>This permanently deletes every memory, document, and chat on this PC. Type WIPE to confirm.</p>
-            <input id="wipeConfirmInput" type="text" autocomplete="off" spellcheck="false" placeholder="Type WIPE" />
-            <div class="privacy-actions">
-              <button id="wipeConfirmBtn" class="danger" type="button" disabled>Confirm wipe</button>
-              <button id="wipeCancelBtn" class="ghost" type="button">Cancel</button>
-            </div>
-          </div>
-        </section>
         <div class="section-label">Chats</div>
         <ul id="conversationList" class="conversation-list"></ul>
+        <button
+          id="settingsBtn"
+          class="settings-toggle"
+          type="button"
+          aria-label="Open settings"
+          title="Settings"
+          aria-expanded="false"
+          aria-controls="settingsPanel"
+          aria-haspopup="dialog"
+        >
+          <svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path
+              d="M10.2 3.4h3.6l.4 2.1a6.8 6.8 0 0 1 1.7.9l2-1.1 2.5 2.5-1.1 2a6.8 6.8 0 0 1 .9 1.7l2.1.4v3.6l-2.1.4a6.8 6.8 0 0 1-.9 1.7l1.1 2-2.5 2.5-2-1.1a6.8 6.8 0 0 1-1.7.9l-.4 2.1h-3.6l-.4-2.1a6.8 6.8 0 0 1-1.7-.9l-2 1.1-2.5-2.5 1.1-2a6.8 6.8 0 0 1-.9-1.7l-2.1-.4v-3.6l2.1-.4a6.8 6.8 0 0 1 .9-1.7l-1.1-2 2.5-2.5 2 1.1a6.8 6.8 0 0 1 1.7-.9l.4-2.1Z"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linejoin="round"
+            />
+            <circle cx="12" cy="12" r="2.6" fill="none" stroke="currentColor" stroke-width="1.7" />
+          </svg>
+          Settings
+        </button>
         <div class="model-pill" id="modelPill">qwen2.5:7b</div>
       </aside>
 
@@ -104,6 +107,7 @@
                 accept=".md,.txt,.pdf,text/markdown,text/plain,application/pdf"
               />
             </label>
+            <button id="stopBtn" class="ghost hidden" type="button">Stop</button>
             <button id="sendBtn" class="primary" type="submit">Send</button>
           </div>
           <div id="chatAttachStatus" class="attach-status hidden">
@@ -117,12 +121,17 @@
         <div class="panel-tabs" role="tablist" aria-label="Library">
           <button id="memoriesTabBtn" class="panel-tab active" type="button" role="tab" aria-selected="true">Memories</button>
           <button id="documentsTabBtn" class="panel-tab" type="button" role="tab" aria-selected="false">Documents</button>
+          <button id="graphTabBtn" class="panel-tab" type="button" role="tab" aria-selected="false">Graph</button>
           <button id="evalsTabBtn" class="panel-tab" type="button" role="tab" aria-selected="false">Evals</button>
         </div>
         <section id="memoriesPanel" class="library-panel">
         <div class="memories-header">
           <h2>Memories</h2>
           <p>SQLite store with recall, decay, and embeddings</p>
+          <label class="history-toggle" for="showHistoryToggle">
+            <input id="showHistoryToggle" type="checkbox" />
+            Show history / superseded
+          </label>
         </div>
         <ul id="memoryList" class="memory-list"></ul>
         <section id="memoryEditor" class="memory-editor hidden" aria-live="polite">
@@ -174,6 +183,57 @@
             </div>
           </section>
         </section>
+        <section id="graphPanel" class="library-panel hidden">
+          <div class="memories-header graph-header">
+            <div>
+              <h2>Graph</h2>
+              <p>Memories and documents linked by similarity</p>
+            </div>
+            <button id="expandGraphBtn" class="ghost" type="button">Expand</button>
+          </div>
+          <div class="graph-controls">
+            <label>
+              Kind
+              <select id="graphKindFilter">
+                <option value="all">All</option>
+                <option value="factual">Factual</option>
+                <option value="preference">Preference</option>
+                <option value="episodic">Episodic</option>
+                <option value="document">Documents</option>
+              </select>
+            </label>
+            <label>
+              Filter
+              <input id="graphTextFilter" type="search" placeholder="Tag or text" />
+            </label>
+            <label class="history-toggle" for="graphSupersededToggle">
+              <input id="graphSupersededToggle" type="checkbox" />
+              Show superseded
+            </label>
+            <button id="graphResetBtn" class="ghost" type="button">Reset layout</button>
+          </div>
+          <div class="graph-legend" aria-hidden="true">
+            <span class="graph-legend-item factual">Factual</span>
+            <span class="graph-legend-item preference">Preference</span>
+            <span class="graph-legend-item episodic">Episodic</span>
+            <span class="graph-legend-item document">Document</span>
+            <span class="graph-legend-item superseded">Superseded</span>
+          </div>
+          <div class="graph-stage">
+            <canvas id="graphCanvas" class="graph-canvas" width="340" height="280"></canvas>
+            <div id="graphTooltip" class="graph-tooltip hidden"></div>
+          </div>
+          <p id="graphStats" class="memory-meta">Open the Graph tab to load links.</p>
+          <section id="graphInspector" class="memory-editor graph-inspector hidden" aria-live="polite">
+            <h3>Node inspector</h3>
+            <dl id="graphFields" class="memory-fields"></dl>
+            <ul id="graphNeighbors" class="graph-neighbors"></ul>
+            <div class="editor-actions">
+              <button id="graphInspectBtn" class="memory-inspect" type="button">Inspect</button>
+              <button id="graphCloseInspectorBtn" class="ghost" type="button">Close</button>
+            </div>
+          </section>
+        </section>
         <section id="evalsPanel" class="library-panel hidden">
           <div class="memories-header">
             <h2>Evals</h2>
@@ -189,6 +249,135 @@
           <ul id="evalCaseList" class="memory-list"></ul>
         </section>
       </aside>
+    </div>
+    <div id="settingsOverlay" class="settings-overlay hidden">
+      <div
+        id="settingsPanel"
+        class="settings-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settingsTitle"
+      >
+        <div class="settings-header">
+          <h2 id="settingsTitle">Settings &amp; Privacy</h2>
+          <button id="settingsCloseBtn" class="ghost" type="button">Close</button>
+        </div>
+        <section class="settings-section" id="ollamaModelsPanel" aria-label="Local Ollama Models">
+          <div class="privacy-heading">
+            <h2>Local Ollama Models</h2>
+            <span id="ollamaReachableBadge" class="privacy-badge">Checking Ollama…</span>
+          </div>
+          <p id="ollamaModelsDetail" class="privacy-detail">Chat and embedding models stay on this PC. Apply updates live with no restart.</p>
+          <label class="settings-field" for="chatModelSelect">
+            Chat model
+            <select id="chatModelSelect"></select>
+          </label>
+          <label class="settings-field" for="embedModelSelect">
+            Embedding model
+            <select id="embedModelSelect"></select>
+          </label>
+          <p id="embedSwitchWarning" class="settings-warning hidden">
+            Switching the embedding model changes vector dimensions. Re-embed memories and document chunks after Apply.
+          </p>
+          <div class="privacy-actions">
+            <button id="refreshModelsBtn" class="ghost" type="button">Refresh</button>
+            <button id="applyModelsBtn" class="primary" type="button">Apply</button>
+            <button id="reembedBtn" class="ghost" type="button">Re-embed</button>
+          </div>
+          <p id="modelsStatus" class="privacy-detail"></p>
+        </section>
+        <section class="privacy-panel" id="privacyPanel" aria-label="Privacy and Data">
+          <div class="privacy-heading">
+            <h2>Privacy &amp; Data</h2>
+            <span id="privacyBadge" class="privacy-badge">Checking encryption…</span>
+          </div>
+          <p id="privacyDetail" class="privacy-detail">AES-256-GCM at rest. Master key protected with Windows DPAPI.</p>
+          <div class="privacy-actions">
+            <button id="exportBtn" class="ghost" type="button">Export JSON</button>
+            <button id="wipeBtn" class="danger" type="button">Wipe all data</button>
+          </div>
+          <label class="settings-field" for="importFile">
+            Import JSON
+            <input id="importFile" type="file" accept="application/json,.json" />
+          </label>
+          <label class="settings-field" for="importModeSelect">
+            Import mode
+            <select id="importModeSelect">
+              <option value="merge" selected>Merge</option>
+              <option value="replace">Replace</option>
+            </select>
+          </label>
+          <div class="privacy-actions">
+            <button id="importBtn" class="ghost" type="button">Import JSON</button>
+          </div>
+          <div id="importReplaceConfirm" class="wipe-confirm hidden">
+            <p>Replace deletes current memories, documents, and chats, then restores the selected file. Type REPLACE to confirm.</p>
+            <input id="importReplaceConfirmInput" type="text" autocomplete="off" spellcheck="false" placeholder="Type REPLACE" />
+            <div class="privacy-actions">
+              <button id="importReplaceConfirmBtn" class="danger" type="button" disabled>Confirm replace</button>
+              <button id="importReplaceCancelBtn" class="ghost" type="button">Cancel</button>
+            </div>
+          </div>
+          <p id="importSummary" class="privacy-detail"></p>
+          <div id="wipeConfirm" class="wipe-confirm hidden">
+            <p>This permanently deletes every memory, document, and chat on this PC. Type WIPE to confirm.</p>
+            <input id="wipeConfirmInput" type="text" autocomplete="off" spellcheck="false" placeholder="Type WIPE" />
+            <div class="privacy-actions">
+              <button id="wipeConfirmBtn" class="danger" type="button" disabled>Confirm wipe</button>
+              <button id="wipeCancelBtn" class="ghost" type="button">Cancel</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+    <div id="graphOverlay" class="settings-overlay graph-overlay hidden">
+      <div
+        id="graphModal"
+        class="settings-modal graph-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="graphModalTitle"
+      >
+        <div class="settings-header">
+          <h2 id="graphModalTitle">Memory and document graph</h2>
+          <button id="graphModalCloseBtn" class="ghost" type="button">Close</button>
+        </div>
+        <div class="graph-controls">
+          <label>
+            Kind
+            <select id="graphModalKindFilter">
+              <option value="all">All</option>
+              <option value="factual">Factual</option>
+              <option value="preference">Preference</option>
+              <option value="episodic">Episodic</option>
+              <option value="document">Documents</option>
+            </select>
+          </label>
+          <label>
+            Filter
+            <input id="graphModalTextFilter" type="search" placeholder="Tag or text" />
+          </label>
+          <label class="history-toggle" for="graphModalSupersededToggle">
+            <input id="graphModalSupersededToggle" type="checkbox" />
+            Show superseded
+          </label>
+          <button id="graphModalResetBtn" class="ghost" type="button">Reset layout</button>
+        </div>
+        <div class="graph-modal-body">
+          <div class="graph-stage graph-stage-modal">
+            <canvas id="graphModalCanvas" class="graph-canvas" width="860" height="560"></canvas>
+            <div id="graphModalTooltip" class="graph-tooltip hidden"></div>
+          </div>
+          <section id="graphModalInspector" class="memory-editor graph-inspector" aria-live="polite">
+            <h3>Node inspector</h3>
+            <dl id="graphModalFields" class="memory-fields"></dl>
+            <ul id="graphModalNeighbors" class="graph-neighbors"></ul>
+            <div class="editor-actions">
+              <button id="graphModalInspectBtn" class="memory-inspect" type="button">Inspect</button>
+            </div>
+          </section>
+        </div>
+      </div>
     </div>
     <script src="/app.js"></script>
   </body>

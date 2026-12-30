@@ -117,6 +117,29 @@ function scoreLifecycle(caseSpec, caseResult) {
   return { pass, winnerRank, loserRank };
 }
 
+function scoreContradiction(caseSpec, caseResult) {
+  const expect = (caseSpec && caseSpec.expect) || {};
+  const memories = retrievalLists(caseResult).memories;
+  const currentHit = memories.some((item) => memoryMatches(item, expect));
+  const staleById = expect.staleMemoryId ? memories.some((item) => item.id === expect.staleMemoryId) : false;
+  const staleByText = (expect.forbiddenMemoryTextIncludes || []).some((needle) =>
+    memories.some((item) => includesAll(item.text, [needle]))
+  );
+  const staleRetrieved = Boolean(staleById || staleByText);
+  let replyFresh = true;
+  if (caseResult && caseResult.reply != null) {
+    const covered = includesAll(caseResult.reply, expect.facts || []);
+    const leaked = includesAny(caseResult.reply, expect.forbiddenFacts || []);
+    replyFresh = Boolean(covered && !leaked);
+  }
+  return {
+    pass: Boolean(currentHit && !staleRetrieved && replyFresh),
+    currentHit,
+    staleRetrieved,
+    replyFresh,
+  };
+}
+
 function scoreNegativeRetrieval(caseResult) {
   const { memories, citations } = retrievalLists(caseResult);
   const falsePositive = memories.length > 0 || citations.length > 0;
@@ -162,6 +185,12 @@ function scoreCase(caseSpec, caseResult) {
     const lifecycle = scoreLifecycle(caseSpec, caseResult);
     categoryPass = lifecycle.pass;
     detail = lifecycle;
+  } else if (expect.kind === "contradiction") {
+    const freshness = scoreContradiction(caseSpec, caseResult);
+    categoryPass = freshness.pass;
+    detail = freshness;
+    retrieval.top1 = rank === 1 && freshness.pass;
+    retrieval.recallAt3 = rank > 0 && rank <= 3 && !freshness.staleRetrieved;
   } else if (expect.kind === "document") {
     categoryPass = rank > 0;
     detail = { citationHit: rank > 0, rank };
@@ -198,6 +227,8 @@ function summarize(caseScores, options) {
   const negatives = scores.filter((item) => item.category === "unanswerable");
   const lifecycle = scores.filter((item) => item.category === "lifecycle");
   const documents = scores.filter((item) => item.category === "document");
+  const contradictions = scores.filter((item) => item.category === "contradiction");
+  const exactIdentifiers = scores.filter((item) => item.category === "exact-identifier");
   const withChat = scores.filter((item) => item.groundedness);
   const groundedAnswerable = withChat.filter((item) => item.category !== "unanswerable");
   const groundedNegatives = withChat.filter((item) => item.category === "unanswerable");
@@ -233,6 +264,18 @@ function summarize(caseScores, options) {
     documentCitationHitRate: rate(
       documents.filter((item) => item.detail && item.detail.citationHit).length,
       documents.length
+    ),
+    contradictionFreshnessRate: rate(
+      contradictions.filter((item) => item.detail && item.detail.pass).length,
+      contradictions.length
+    ),
+    hybridExactMatchRate: rate(
+      exactIdentifiers.filter((item) => item.pass).length,
+      exactIdentifiers.length
+    ),
+    hybridExactMatchTop1: rate(
+      exactIdentifiers.filter((item) => item.retrieval && item.retrieval.top1).length,
+      exactIdentifiers.length
     ),
     groundednessPassRate:
       groundedAnswerable.length === 0
@@ -271,6 +314,7 @@ module.exports = {
   reciprocalRank,
   expectedRank,
   scoreLifecycle,
+  scoreContradiction,
   scoreNegativeRetrieval,
   scoreGroundedness,
   scoreCase,

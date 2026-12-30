@@ -3,6 +3,7 @@
 const { randomUUID } = require("crypto");
 const { asBuffer } = require("./crypto-store");
 const { decodeEmbedding, cosineSimilarity } = require("./memory-store");
+const { fuseRrf, matchMode, hasPositiveLexicalScore, lexicalScoreForHit, isStrongLexicalHit, extractIdentifiers } = require("./lexical-index");
 
 const DOC_TOP_K = 4;
 const DOC_MIN_SIMILARITY = 0.6;
@@ -25,6 +26,7 @@ function openDocumentStore(memoryStore, options) {
     throw new Error("Document store requires the shared SQLite connection.");
   }
   const cryptoStore = options && options.crypto ? options.crypto : null;
+  const lexicalIndex = (options && options.lexicalIndex) || (memoryStore && memoryStore.lexicalIndex) || null;
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS documents (
@@ -68,6 +70,11 @@ function openDocumentStore(memoryStore, options) {
       INSERT INTO document_chunks (
         id, document_id, chunk_index, heading, page_label, text, embedding, embedding_dim, embedding_model, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    updateChunkEmbedding: db.prepare(`
+      UPDATE document_chunks
+      SET embedding = ?, embedding_dim = ?, embedding_model = ?
+      WHERE id = ?
     `),
     deleteChunks: db.prepare("DELETE FROM document_chunks WHERE document_id = ?"),
     clearChunks: db.prepare("DELETE FROM document_chunks"),
@@ -184,18 +191,35 @@ function openDocumentStore(memoryStore, options) {
       record.updatedAt || createdAt
     );
     (record.chunks || []).forEach((chunk, index) => {
+      const chunkId = chunk.id || randomUUID();
+      const chunkIndex =
+        chunk.index != null && Number.isFinite(Number(chunk.index))
+          ? Number(chunk.index)
+          : chunk.chunk_index != null && Number.isFinite(Number(chunk.chunk_index))
+            ? Number(chunk.chunk_index)
+            : index;
       statements.insertChunk.run(
-        chunk.id || randomUUID(),
+        chunkId,
         id,
-        index,
+        chunkIndex,
         encryptText(chunk.heading || ""),
-        encryptText(chunk.pageLabel || ""),
+        encryptText(chunk.pageLabel || chunk.page_label || ""),
         encryptText(chunk.text),
         encryptEmbedding(chunk.embeddingBlob || null),
         chunk.embeddingDim || null,
         chunk.embeddingModel || null,
         createdAt
       );
+      if (lexicalIndex) {
+        lexicalIndex.upsertChunk({
+          id: chunkId,
+          documentId: id,
+          filename: record.filename,
+          heading: chunk.heading || "",
+          pageLabel: chunk.pageLabel || "",
+          text: chunk.text,
+        });
+      }
     });
     return getPublic(id, true);
   }
@@ -205,6 +229,7 @@ function openDocumentStore(memoryStore, options) {
     if (!existing) return false;
     statements.deleteChunks.run(id);
     statements.deleteDoc.run(id);
+    if (lexicalIndex) lexicalIndex.removeDocument(id);
     return true;
   }
 
@@ -219,6 +244,7 @@ function openDocumentStore(memoryStore, options) {
   function clearAll() {
     statements.clearChunks.run();
     statements.clearDocs.run();
+    if (lexicalIndex) lexicalIndex.clearChunks();
     return count();
   }
 
@@ -254,9 +280,56 @@ function openDocumentStore(memoryStore, options) {
     });
   }
 
+  function listChunksForEmbed() {
+    return listRawChunks().map((raw) => {
+      const chunk = decryptChunk(raw);
+      return {
+        id: chunk.id,
+        documentId: chunk.document_id,
+        text: chunk.text,
+        embedding: decodeEmbedding(chunk.embedding),
+        embeddingModel: chunk.embedding_model || null,
+        embeddingDim: chunk.embedding_dim,
+      };
+    });
+  }
+
+  function updateChunkEmbedding(id, embeddingBlob, embeddingDim, embeddingModel) {
+    const existing = statements.listAllChunks.all().find((row) => row.id === id);
+    if (!existing) return false;
+    statements.updateChunkEmbedding.run(
+      encryptEmbedding(embeddingBlob || null),
+      embeddingDim || null,
+      embeddingModel || null,
+      id
+    );
+    return true;
+  }
+
+  function hydrateLexicalChunks() {
+    if (!lexicalIndex) return;
+    const documents = new Map(listRawDocuments().map((row) => [row.id, decryptDoc(row)]));
+    const rows = [];
+    for (const raw of listRawChunks()) {
+      const chunk = decryptChunk(raw);
+      const document = documents.get(chunk.document_id);
+      if (!document) continue;
+      rows.push({
+        id: chunk.id,
+        documentId: chunk.document_id,
+        filename: document.filename,
+        heading: chunk.heading || "",
+        pageLabel: chunk.page_label || "",
+        text: chunk.text,
+      });
+    }
+    lexicalIndex.hydrateChunks(rows);
+  }
+
   function rankChunks(queryVector, options) {
     const limit = (options && options.limit) || DOC_TOP_K;
     const minSimilarity = options && options.minSimilarity != null ? options.minSimilarity : DOC_MIN_SIMILARITY;
+    const query = (options && options.query) || "";
     const documents = new Map(listRawDocuments().map((row) => [row.id, decryptDoc(row)]));
     const ranked = [];
     for (const raw of listRawChunks()) {
@@ -281,9 +354,46 @@ function openDocumentStore(memoryStore, options) {
     }
     ranked.sort((a, b) => b.similarity - a.similarity);
     if (!ranked.length) return [];
-    const best = ranked[0].similarity;
+    ranked.forEach((item, index) => {
+      item.vectorRank = index + 1;
+    });
+
+    const lexicalById = new Map();
+    if (lexicalIndex && query) {
+      const lexicalHits = lexicalIndex.searchChunks(query, { limit: Math.max(limit * 6, 24) });
+      let lexicalRank = 0;
+      for (const hit of lexicalHits) {
+        const candidate = ranked.find((item) => item.id === hit.id);
+        if (!candidate) continue;
+        const body = [candidate.filename, candidate.heading, candidate.pageLabel, candidate.text].join(" ");
+        if (!isStrongLexicalHit(query, body)) continue;
+        const lexicalScore = lexicalScoreForHit(query, body, hit.bm25);
+        if (!hasPositiveLexicalScore(lexicalScore)) continue;
+        lexicalRank += 1;
+        lexicalById.set(hit.id, {
+          lexicalRank,
+          lexicalScore,
+          bm25: round4(hit.bm25),
+        });
+      }
+    }
+
+    for (const item of ranked) {
+      const lexical = lexicalById.get(item.id);
+      item.lexicalRank = lexical ? lexical.lexicalRank : null;
+      item.lexicalScore = lexical ? lexical.lexicalScore : 0;
+      item.bm25 = lexical ? lexical.bm25 : null;
+      item.rrfScore = fuseRrf(item.vectorRank, item.lexicalRank);
+      item.matchMode = matchMode(item.vectorRank, item.lexicalRank, item.lexicalScore);
+    }
+
+    ranked.sort((a, b) => b.rrfScore - a.rrfScore || b.similarity - a.similarity);
+    const best = ranked.reduce((max, item) => Math.max(max, item.similarity), 0);
     const cutoff = Math.max(minSimilarity, best - DOC_RELATIVE_GAP);
-    return ranked.filter((item) => item.similarity >= cutoff).slice(0, limit);
+    const identifierQuery = extractIdentifiers(query).length > 0;
+    return ranked
+      .filter((item) => item.similarity >= cutoff || (identifierQuery && Boolean(item.lexicalRank)))
+      .slice(0, limit);
   }
 
   function encryptionStatus() {
@@ -311,7 +421,7 @@ function openDocumentStore(memoryStore, options) {
     };
   }
 
-  return {
+  const api = {
     listPublic,
     getPublic,
     insertDocument,
@@ -324,7 +434,12 @@ function openDocumentStore(memoryStore, options) {
     encryptionStatus,
     listRawDocuments,
     listRawChunks,
+    hydrateLexicalChunks,
+    listChunksForEmbed,
+    updateChunkEmbedding,
   };
+  hydrateLexicalChunks();
+  return api;
 }
 
 module.exports = {

@@ -32,6 +32,9 @@ async function main() {
   console.log("Negative false-positive rate: " + metrics.negativeFalsePositiveRate);
   console.log("Lifecycle pass rate: " + metrics.lifecyclePassRate);
   console.log("Document citation hit rate: " + metrics.documentCitationHitRate);
+  console.log("Contradiction freshness: " + metrics.contradictionFreshnessRate);
+  console.log("Hybrid exact-match rate: " + metrics.hybridExactMatchRate);
+  console.log("Hybrid exact-match Top-1: " + metrics.hybridExactMatchTop1);
   if (options.mode === "full") {
     console.log("Groundedness pass rate: " + metrics.groundednessPassRate);
     console.log("Unanswerable abstention rate: " + metrics.unanswerableAbstentionRate);
@@ -46,8 +49,8 @@ async function main() {
       );
     }
   }
-  console.log("Wrote " + report.reportFiles.jsonPath);
-  console.log("Wrote " + report.reportFiles.mdPath);
+  console.log("Wrote eval/results/latest-report.json");
+  console.log("Wrote eval/results/latest-report.md");
 }
 
 main().catch((err) => {

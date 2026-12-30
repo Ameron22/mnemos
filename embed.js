@@ -1,9 +1,17 @@
 "use strict";
 
-const EMBED_MODEL = process.env.MNEMOS_EMBED_MODEL || "nomic-embed-text";
+const DEFAULT_EMBED_MODEL = process.env.MNEMOS_EMBED_MODEL || "nomic-embed-text";
+let currentEmbedModel = DEFAULT_EMBED_MODEL;
 
 function embeddingModelName() {
-  return EMBED_MODEL;
+  return currentEmbedModel;
+}
+
+function setEmbeddingModel(name) {
+  const next = String(name || "").trim();
+  if (!next) return currentEmbedModel;
+  currentEmbedModel = next;
+  return currentEmbedModel;
 }
 
 function modelMatches(name, expected) {
@@ -18,12 +26,13 @@ function withPrefix(text, kind) {
 }
 
 async function embedWithOllama(ollamaFetch, text, kind) {
+  const model = currentEmbedModel;
   const prompt = withPrefix(text, kind);
   let result = await ollamaFetch("/api/embed", {
     method: "POST",
     timeoutMs: 60000,
     body: {
-      model: EMBED_MODEL,
+      model,
       input: prompt,
     },
   });
@@ -42,7 +51,7 @@ async function embedWithOllama(ollamaFetch, text, kind) {
     method: "POST",
     timeoutMs: 60000,
     body: {
-      model: EMBED_MODEL,
+      model,
       prompt,
     },
   });
@@ -65,8 +74,10 @@ async function embedWithOllama(ollamaFetch, text, kind) {
 }
 
 module.exports = {
-  EMBED_MODEL,
+  EMBED_MODEL: DEFAULT_EMBED_MODEL,
+  DEFAULT_EMBED_MODEL,
   embeddingModelName,
+  setEmbeddingModel,
   modelMatches,
   withPrefix,
   embedWithOllama,

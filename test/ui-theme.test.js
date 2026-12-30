@@ -140,6 +140,52 @@ describe("Mnemos UI theme assets", { timeout: 60000 }, () => {
     assert.match(text, /id="evalsTabBtn"/);
   });
 
+  it("serves a Settings button and keeps Privacy controls inside the settings view", async () => {
+    const { response, text } = await fetchText(port, "/");
+    assert.equal(response.status, 200);
+    assert.match(text, /id="settingsBtn"/);
+    assert.match(text, /aria-label="Open settings"/);
+    assert.match(text, /aria-expanded="false"/);
+    assert.match(text, /aria-controls="settingsPanel"/);
+    assert.match(text, /id="settingsOverlay"/);
+    assert.match(text, /id="settingsPanel"/);
+    assert.match(text, /id="settingsCloseBtn"/);
+    assert.match(text, /Settings &amp; Privacy/);
+
+    const sidebarMatch = text.match(/<aside class="sidebar">([\s\S]*?)<\/aside>/);
+    assert.ok(sidebarMatch, "sidebar markup is present");
+    assert.match(sidebarMatch[1], /id="settingsBtn"/);
+    assert.match(sidebarMatch[1], /id="conversationList"/);
+    assert.doesNotMatch(sidebarMatch[1], /id="privacyPanel"/);
+    assert.doesNotMatch(sidebarMatch[1], /id="exportBtn"/);
+    assert.doesNotMatch(sidebarMatch[1], /id="wipeBtn"/);
+
+    const settingsMatch = text.match(/id="settingsPanel"[\s\S]*?<\/div>\s*<\/div>\s*<script/);
+    assert.ok(settingsMatch, "settings panel markup is present");
+    assert.match(settingsMatch[0], /id="privacyPanel"/);
+    assert.match(settingsMatch[0], /id="privacyBadge"/);
+    assert.match(settingsMatch[0], /Encrypted at rest|Checking encryption/);
+    assert.match(settingsMatch[0], /AES-256-GCM at rest/);
+    assert.match(settingsMatch[0], /Windows DPAPI/);
+    assert.match(settingsMatch[0], /id="exportBtn"/);
+    assert.match(settingsMatch[0], /Export JSON/);
+    assert.match(settingsMatch[0], /id="wipeBtn"/);
+    assert.match(settingsMatch[0], /Wipe all data/);
+    assert.match(settingsMatch[0], /id="wipeConfirm"/);
+    assert.match(settingsMatch[0], /id="wipeConfirmInput"/);
+    assert.match(settingsMatch[0], /Type WIPE/);
+    assert.match(settingsMatch[0], /id="wipeConfirmBtn"/);
+    assert.match(settingsMatch[0], /id="wipeCancelBtn"/);
+
+    const css = await fetchText(port, "/styles.css");
+    assert.equal(css.response.status, 200);
+    assert.match(css.text, /\.settings-overlay/);
+    assert.match(css.text, /\.settings-modal/);
+    assert.match(css.text, /border-radius:\s*12px/);
+    assert.match(css.text, /\.privacy-badge\.ok/);
+    assert.match(css.text, /color:\s*var\(--secondary\)/);
+  });
+
   it("serves the SVG brand icon and favicon", async () => {
     const icon = await fetchText(port, "/mnemos-icon.svg");
     const favicon = await fetchText(port, "/favicon.svg");

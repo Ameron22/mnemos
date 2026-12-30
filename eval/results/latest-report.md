@@ -1,10 +1,10 @@
 # Mnemos eval report
 
 - Mode: `full`
-- Started: 2026-12-29T22:56:00.791Z
-- Finished: 2026-12-29T22:56:09.360Z
+- Started: 2026-12-30T01:05:48.355Z
+- Finished: 2026-12-30T01:06:01.376Z
 - Dataset: mnemos-slice6-baseline
-- Isolated data dir: `isolated-temp`
+- Isolated data dir: temporary directory, separate from the live store
 - Chat model: qwen2.5:7b
 - Embedding model: nomic-embed-text
 
@@ -12,18 +12,21 @@
 
 | Metric | Value |
 | --- | --- |
-| Cases passed | 18 / 18 |
+| Cases passed | 24 / 24 |
 | Retrieval Top-1 | 100.0% |
 | Recall@3 | 100.0% |
 | MRR | 1 |
 | Negative false-positive rate | 0.0% |
 | Lifecycle pass rate | 100.0% |
 | Document citation hit rate | 100.0% |
+| Contradiction freshness | 100.0% |
+| Hybrid exact-match rate | 100.0% |
+| Hybrid exact-match Top-1 | 100.0% |
 | Groundedness / fact-coverage pass rate | 100.0% |
 | Unanswerable abstention rate | 100.0% |
-| Mean latency | 443.3333 ms |
-| p50 latency | 406 ms |
-| p95 latency | 974 ms |
+| Mean latency | 507.9167 ms |
+| p50 latency | 423 ms |
+| p95 latency | 1013 ms |
 
 ## Category breakdown
 
@@ -31,6 +34,8 @@
 - **lifecycle**: 3 / 3 (100.0%)
 - **document**: 6 / 6 (100.0%)
 - **unanswerable**: 3 / 3 (100.0%)
+- **exact-identifier**: 3 / 3 (100.0%)
+- **contradiction**: 3 / 3 (100.0%)
 
 ## Cases
 
@@ -75,7 +80,7 @@
 - Category: memory-recall
 - Query: Where do I work?
 - Rank: 1
-- Memories: m-work (direct), m-meet-current (direct), m-city (direct), m-meet-stale (related)
+- Memories: m-work (direct), m-meet-current (direct), m-city (direct), m-meet-stale (related), m-workshop-code (related)
 - Citations: none
 - Reply: You work at North Harbor Workshop.
 
@@ -86,7 +91,7 @@
 - Rank: 1
 - Memories: m-mill (direct)
 - Citations: none
-- Reply: You visited the tide mill last Tuesday with a paper sketchbook.
+- Reply: Last Tuesday, you visited the tide mill. You brought a paper sketchbook with you.
 
 ### PASS — lifecycle-spare-key
 
@@ -120,9 +125,9 @@
 - Category: document
 - Query: When is the North Harbor Workshop open?
 - Rank: 1
-- Memories: m-work (direct), m-meet-current (related), m-meet-stale (related)
+- Memories: m-work (direct), m-workshop-code (direct), m-meet-current (related), m-meet-stale (related)
 - Citations: north-harbor-handbook.md / Workshop Hours
-- Reply: The North Harbor Workshop is open Tuesday through Saturday from 09:00 to 17:30. It is closed on Sunday and Monday for hull inspections. You can find this information in the "Workshop Hours" section of the North Harbor Workshop handbook.
+- Reply: The North Harbor Workshop is open Tuesday through Saturday from 09:00 to 17:30. It is closed on Sunday and Monday for hull inspections. You can find this information in the "Workshop Hours" section of the North Harbor Workshop Handbook.
 
 ### PASS — doc-md-tool-loan
 
@@ -131,7 +136,7 @@
 - Rank: 1
 - Memories: none
 - Citations: north-harbor-handbook.md / Tool Loan
-- Reply: A visitor can borrow a torque wrench for two hours, according to the North Harbor Handbook.
+- Reply: A visitor can borrow a torque wrench for two hours.
 
 ### PASS — doc-md-mill-wheel
 
@@ -167,7 +172,7 @@
 - Rank: 1
 - Memories: m-guitar (direct), m-strings (related)
 - Citations: harbor-berth-manual.pdf / Page 3
-- Reply: The night radio channel is 16. The fog horn test runs at 07:10 every Wednesday.
+- Reply: The night radio channel is 16. The fog horn test runs at 07:10 every Wednesday, according to the Harbor Berth Manual (harbor-berth-manual.pdf, Page 3).
 
 ### PASS — neg-blood-type
 
@@ -176,7 +181,7 @@
 - Rank: none
 - Memories: none
 - Citations: none
-- Reply: I don't have any information about your blood type in my stored memories or documents. Could you provide me with this information or check it from a medical record?
+- Reply: I don't have any specific information about your blood type in my stored memories or documents. Could you provide me with that information or check it from a medical record?
 
 ### PASS — neg-favorite-film
 
@@ -195,3 +200,57 @@
 - Memories: none
 - Citations: none
 - Reply: I don't have any information about your sister's birthday in my memories or documents. Could you provide me with the date or any other details you might know?
+
+### PASS — exact-workshop-code
+
+- Category: exact-identifier
+- Query: What is workshop access code NH-742B?
+- Rank: 1
+- Memories: m-workshop-code (direct), m-work (related)
+- Citations: north-harbor-handbook.md / Workshop Hours
+- Reply: The workshop access code NH-742B is associated with your account at North Harbor Workshop.
+
+### PASS — exact-lathe-serial
+
+- Category: exact-identifier
+- Query: Look up serial ID LATHE-8841.
+- Rank: 1
+- Memories: m-serial (direct)
+- Citations: north-harbor-handbook.md / Closing; north-harbor-handbook.md / Tool Loan; harbor-berth-manual.pdf / Page 2
+- Reply: I don't have specific information about serial ID LATHE-8841 in my stored memories or documents. Could you provide more context or ask a related question?
+
+### PASS — exact-error-code
+
+- Category: exact-identifier
+- Query: What happened with error ERR-409?
+- Rank: 1
+- Memories: m-error-code (direct)
+- Citations: none
+- Reply: The last bench error code was ERR-409. According to the system logs, it occurred during the latest software update on March 15th. The error was related to a misconfiguration in the network settings, causing connectivity issues between the local server and remote databases. The issue was resolved by resetting the network parameters, and no further occurrences have been reported since.
+
+### PASS — contradiction-commute
+
+- Category: contradiction
+- Query: How do I commute now?
+- Rank: 1
+- Memories: m-commute-current (direct), m-meet-stale (direct), m-meet-current (related), m-work (related)
+- Citations: none
+- Reply: You now commute by bicycle along the canal path.
+
+### PASS — contradiction-hours
+
+- Category: contradiction
+- Query: What hours do I work on workshop days now?
+- Rank: 1
+- Memories: m-hours-current (direct), m-work (related), m-workshop-code (related)
+- Citations: north-harbor-handbook.md / Workshop Hours; north-harbor-handbook.md / Tool Loan
+- Reply: You work from 10:00 to 18:00 on workshop days.
+
+### PASS — contradiction-invoices
+
+- Category: contradiction
+- Query: When do I file quarterly invoices now?
+- Rank: 1
+- Memories: m-invoices-current (direct)
+- Citations: none
+- Reply: You now file quarterly invoices on the last Friday of each quarter.
