@@ -9,6 +9,10 @@ const state = {
   selectedDocument: null,
   libraryTab: "memories",
   showMemoryHistory: false,
+  showPinnedOnly: false,
+  chatSearchQuery: "",
+  chatSearchResults: [],
+  chatSearchTimer: null,
   graph: null,
   graphKindFilter: "all",
   graphTextFilter: "",
@@ -32,6 +36,11 @@ const els = {
   statusText: document.getElementById("statusText"),
   chatTitle: document.getElementById("chatTitle"),
   conversationList: document.getElementById("conversationList"),
+  chatSearchInput: document.getElementById("chatSearchInput"),
+  summarizeChatBtn: document.getElementById("summarizeChatBtn"),
+  sessionSummaryCard: document.getElementById("sessionSummaryCard"),
+  sessionSummaryText: document.getElementById("sessionSummaryText"),
+  pinnedOnlyToggle: document.getElementById("pinnedOnlyToggle"),
   messages: document.getElementById("messages"),
   memoryList: document.getElementById("memoryList"),
   composer: document.getElementById("composer"),
@@ -281,6 +290,8 @@ function formatWhen(value) {
 }
 
 function lifecycleLabel(memory) {
+  if (memory && (memory.pinned || memory.lifecycle === "pinned")) return "pinned · no decay";
+  if (memory && memory.lifecycleReason) return memory.lifecycleReason;
   const stateName = memory.lifecycle || "stable";
   if (stateName === "boosted") return "boosted by recall";
   if (stateName === "decayed") return "decayed over time";
@@ -306,20 +317,107 @@ function usedMemoriesFor(message) {
   });
 }
 
+const PIN_ICON_PATH =
+  "M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z";
+
+function createPinIcon(filled) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "pin-icon" + (filled ? " filled" : ""));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", PIN_ICON_PATH);
+  if (filled) {
+    path.setAttribute("fill", "currentColor");
+  } else {
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.25");
+    path.setAttribute("stroke-linejoin", "round");
+    path.setAttribute("stroke-linecap", "round");
+  }
+  svg.appendChild(path);
+  return svg;
+}
+
+function sortedConversations(list) {
+  const pinned = [];
+  const rest = [];
+  for (const conversation of list || []) {
+    if (conversation && conversation.pinned) pinned.push(conversation);
+    else rest.push(conversation);
+  }
+  return pinned.concat(rest);
+}
+
+function renderConversationRow(conversation, snippet, role) {
+  const item = document.createElement("li");
+  item.className = "conversation-row" + (conversation.pinned ? " pinned" : "");
+  const pin = document.createElement("button");
+  pin.type = "button";
+  pin.className = "chat-pin" + (conversation.pinned ? " active" : "");
+  pin.setAttribute("aria-label", conversation.pinned ? "Unpin chat" : "Pin chat");
+  pin.title = conversation.pinned ? "Unpin chat" : "Pin chat";
+  pin.appendChild(createPinIcon(Boolean(conversation.pinned)));
+  pin.addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleChatPin(conversation.id, !conversation.pinned);
+  });
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "conversation-open";
+  const title = document.createElement("span");
+  title.className = "conversation-title";
+  title.textContent = conversation.title || "New chat";
+  button.appendChild(title);
+  if (snippet) {
+    const match = document.createElement("span");
+    match.className = "conversation-snippet";
+    match.textContent = (role ? role + " · " : "") + snippet;
+    button.appendChild(match);
+  }
+  if (conversation.id === state.activeConversationId) {
+    button.classList.add("active");
+  }
+  button.addEventListener("click", () => selectConversation(conversation.id));
+  item.appendChild(pin);
+  item.appendChild(button);
+  return item;
+}
+
 function renderConversations() {
   els.conversationList.innerHTML = "";
-  for (const conversation of state.conversations) {
-    const item = document.createElement("li");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = conversation.title || "New chat";
-    if (conversation.id === state.activeConversationId) {
-      button.classList.add("active");
+  const query = String(state.chatSearchQuery || "").trim();
+  if (query) {
+    if (!state.chatSearchResults.length) {
+      const empty = document.createElement("li");
+      empty.className = "empty";
+      empty.textContent = "No matching chats.";
+      els.conversationList.appendChild(empty);
+      return;
     }
-    button.addEventListener("click", () => selectConversation(conversation.id));
-    item.appendChild(button);
-    els.conversationList.appendChild(item);
+    for (const result of state.chatSearchResults) {
+      els.conversationList.appendChild(renderConversationRow(result, result.snippet, result.role));
+    }
+    return;
   }
+  for (const conversation of sortedConversations(state.conversations)) {
+    els.conversationList.appendChild(renderConversationRow(conversation));
+  }
+}
+
+function renderSessionSummary() {
+  const active = state.conversations.find((item) => item.id === state.activeConversationId);
+  const summary = active && active.summary ? String(active.summary) : "";
+  if (!els.sessionSummaryCard || !els.sessionSummaryText) return;
+  if (!summary) {
+    els.sessionSummaryCard.classList.add("hidden");
+    els.sessionSummaryText.textContent = "";
+    return;
+  }
+  els.sessionSummaryCard.classList.remove("hidden");
+  els.sessionSummaryText.textContent = summary;
 }
 
 function consolidationNote(message) {
@@ -555,10 +653,16 @@ function renderMemories() {
   if (els.showHistoryToggle) {
     els.showHistoryToggle.checked = Boolean(state.showMemoryHistory);
   }
+  if (els.pinnedOnlyToggle) {
+    els.pinnedOnlyToggle.checked = Boolean(state.showPinnedOnly);
+  }
   els.memoryList.innerHTML = "";
-  const visible = state.showMemoryHistory
+  let visible = state.showMemoryHistory
     ? state.memories
     : state.memories.filter((memory) => !memory.status || memory.status === "active");
+  if (state.showPinnedOnly) {
+    visible = visible.filter((memory) => memory.pinned);
+  }
   if (!visible.length) {
     const empty = document.createElement("li");
     empty.className = "empty";
@@ -576,6 +680,15 @@ function renderMemories() {
       const badge = document.createElement("span");
       badge.className = "memory-badge superseded-badge";
       badge.textContent = "Superseded";
+      item.appendChild(badge);
+    }
+    if (memory.pinned) {
+      const badge = document.createElement("span");
+      badge.className = "memory-badge pinned-badge";
+      badge.appendChild(createPinIcon(true));
+      const badgeLabel = document.createElement("span");
+      badgeLabel.textContent = "Pinned";
+      badge.appendChild(badgeLabel);
       item.appendChild(badge);
     }
     const text = document.createElement("p");
@@ -613,6 +726,17 @@ function renderMemories() {
     inspect.textContent = "Inspect";
     inspect.addEventListener("click", () => selectMemory(memory.id));
     actions.appendChild(inspect);
+    const pin = document.createElement("button");
+    pin.type = "button";
+    pin.className = "memory-pin" + (memory.pinned ? " active" : "");
+    pin.setAttribute("aria-label", memory.pinned ? "Unpin memory" : "Pin memory");
+    pin.title = memory.pinned ? "Unpin memory" : "Pin memory";
+    pin.appendChild(createPinIcon(Boolean(memory.pinned)));
+    const pinLabel = document.createElement("span");
+    pinLabel.textContent = memory.pinned ? "Unpin" : "Pin";
+    pin.appendChild(pinLabel);
+    pin.addEventListener("click", () => toggleMemoryPin(memory.id, !memory.pinned));
+    actions.appendChild(pin);
     if (superseded) {
       const restore = document.createElement("button");
       restore.type = "button";
@@ -668,6 +792,7 @@ function renderEditor() {
   addField("created", memory.createdAt || "");
   addField("source", memory.source || "");
   addField("status", memory.status || "active");
+  addField("pinned", memory.pinned ? "yes · pinned · no decay" : "no");
   addField("superseded by", memory.supersededByText || memory.supersededBy || memory.superseded_by || "none");
   addField(
     "supersedes",
@@ -1180,11 +1305,19 @@ function startGraphLoop() {
 
 function fillGraphFields(list, node) {
   list.innerHTML = "";
-  function add(label, value) {
+  function add(label, value, options) {
     const dt = document.createElement("dt");
     dt.textContent = label;
     const dd = document.createElement("dd");
-    dd.textContent = value;
+    if (options && options.pin) {
+      dd.className = "graph-pin-value" + (node && node.pinned ? " active" : "");
+      dd.appendChild(createPinIcon(Boolean(node && node.pinned)));
+      const text = document.createElement("span");
+      text.textContent = value;
+      dd.appendChild(text);
+    } else {
+      dd.textContent = value;
+    }
     list.appendChild(dt);
     list.appendChild(dd);
   }
@@ -1203,6 +1336,7 @@ function fillGraphFields(list, node) {
     add("base importance", formatScore(node.base_importance));
     add("effective importance", formatScore(node.effective_importance));
     add("recall count", String(node.recall_count || 0));
+    add("pinned", node.pinned ? "yes · pinned · no decay" : "no", { pin: true });
     add("superseded by", node.superseded_by || "none");
   }
 }
@@ -1526,6 +1660,7 @@ function render() {
   const active = state.conversations.find((item) => item.id === state.activeConversationId);
   els.chatTitle.textContent = (active && active.title) || "New chat";
   renderConversations();
+  renderSessionSummary();
   renderMessages();
   renderLibraryTabs();
   renderMemories();
@@ -1791,6 +1926,83 @@ async function toggleMemoryHistory() {
     await loadMemories();
   } catch (err) {
     showBanner(err.message);
+  }
+}
+
+function togglePinnedOnly() {
+  state.showPinnedOnly = Boolean(els.pinnedOnlyToggle && els.pinnedOnlyToggle.checked);
+  renderMemories();
+}
+
+async function toggleMemoryPin(id, pinned) {
+  try {
+    await api("/api/memories/" + encodeURIComponent(id) + "/pin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pinned: Boolean(pinned) }),
+    });
+    await loadMemories();
+    showBanner("");
+  } catch (err) {
+    showBanner(err.message);
+  }
+}
+
+async function toggleChatPin(id, pinned) {
+  try {
+    const data = await api("/api/chats/" + encodeURIComponent(id) + "/pin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pinned: Boolean(pinned) }),
+    });
+    if (data.conversations) state.conversations = data.conversations;
+    renderConversations();
+    showBanner("");
+  } catch (err) {
+    showBanner(err.message);
+  }
+}
+
+async function searchChatsLive() {
+  const query = String((els.chatSearchInput && els.chatSearchInput.value) || "").trim();
+  state.chatSearchQuery = query;
+  if (!query) {
+    state.chatSearchResults = [];
+    renderConversations();
+    return;
+  }
+  try {
+    const data = await api("/api/chats/search?q=" + encodeURIComponent(query));
+    if (String(state.chatSearchQuery || "").trim() !== query) return;
+    state.chatSearchResults = data.results || [];
+    renderConversations();
+  } catch (err) {
+    showBanner(err.message);
+  }
+}
+
+function onChatSearchInput() {
+  if (state.chatSearchTimer) clearTimeout(state.chatSearchTimer);
+  state.chatSearchTimer = setTimeout(() => {
+    searchChatsLive().catch((err) => showBanner(err.message));
+  }, 120);
+}
+
+async function summarizeActiveChat() {
+  if (!state.activeConversationId || state.busy) return;
+  if (els.summarizeChatBtn) els.summarizeChatBtn.disabled = true;
+  try {
+    const data = await api("/api/chats/" + encodeURIComponent(state.activeConversationId) + "/summarize", {
+      method: "POST",
+    });
+    if (data.conversations) state.conversations = data.conversations;
+    if (data.memories) state.memories = data.memories;
+    render();
+    showBanner("");
+  } catch (err) {
+    showBanner(err.message);
+  } finally {
+    if (els.summarizeChatBtn) els.summarizeChatBtn.disabled = false;
   }
 }
 
@@ -2374,8 +2586,17 @@ els.chatAttachFile.addEventListener("change", () => {
 });
 els.clearChatAttachBtn.addEventListener("click", clearAttachedFile);
 els.newChatBtn.addEventListener("click", newChat);
+if (els.chatSearchInput) {
+  els.chatSearchInput.addEventListener("input", onChatSearchInput);
+}
+if (els.summarizeChatBtn) {
+  els.summarizeChatBtn.addEventListener("click", summarizeActiveChat);
+}
 if (els.showHistoryToggle) {
   els.showHistoryToggle.addEventListener("change", toggleMemoryHistory);
+}
+if (els.pinnedOnlyToggle) {
+  els.pinnedOnlyToggle.addEventListener("change", togglePinnedOnly);
 }
 els.memoriesTabBtn.addEventListener("click", () => setLibraryTab("memories"));
 els.documentsTabBtn.addEventListener("click", () => setLibraryTab("documents"));

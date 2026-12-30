@@ -62,6 +62,7 @@ function memoryNode(row, nowMs) {
     recall_count: memory.recallCount,
     superseded_by: memory.supersededBy,
     lifecycle: memory.lifecycle,
+    pinned: Boolean(memory.pinned),
   };
 }
 

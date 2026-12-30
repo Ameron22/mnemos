@@ -17,6 +17,9 @@ Nothing in the chat store is sent to a cloud model. The default chat model is `q
 - Settings & Privacy modal: local Ollama model switcher, re-embed, JSON export, round-trip JSON import with merge or confirmed replace, and confirmed wipe
 - Memory and document inspectors
 - Encryption at rest for memories, documents, and chat contents
+- Encrypted conversation search: titles and messages are decrypted in process memory, indexed in an in-memory SQLite FTS5 table, and never written as plaintext search files
+- Episodic session auto-summaries stored as inspectable memories after a chat accumulates enough turns
+- Pinned chats stay at the top of the sidebar. Pinned memories are decay-immune and keep their ranking until they are unpinned
 - Light (`Warm Minimalist`) and Dark (`Futuristic Tech`) themes, switched with the theme toggle
 - A custom SVG brand icon and favicon
 - A retrieval and groundedness eval harness that runs in an isolated temporary directory
@@ -34,9 +37,16 @@ flowchart LR
   Hybrid --> FTS[In-memory SQLite FTS5]
   Vector --> RRF[RRF fusion]
   FTS --> RRF
+  API --> ChatSearch[Encrypted chat search]
+  ChatSearch --> ChatFTS[In-memory chat FTS5]
+  API --> Summaries[Session auto-summaries]
+  API --> Pins[Pinned chats and memories]
   API --> Graph[Memory and document graph]
   API --> Consolidate[Contradiction consolidation]
   RRF --> DB[(Encrypted SQLite mnemos.db)]
+  ChatFTS --> DB
+  Summaries --> DB
+  Pins --> DB
   Consolidate --> DB
   Graph --> DB
   API --> Key[DPAPI-protected master key]
@@ -52,6 +62,8 @@ The server listens on `127.0.0.1:3847` and serves the browser UI plus a local JS
 | --- | --- | --- |
 | `GET` | `/api/health` | Ollama and model readiness |
 | `GET` | `/api/state` | Active conversation and public app state |
+| `GET` | `/api/chats` | List chats, with pinned conversations first |
+| `GET` | `/api/chats/search` | Search encrypted chats by title or message. Pass `q` |
 | `GET` | `/api/models` | Installed local Ollama models and the active pair |
 | `POST` | `/api/settings/models` | Switch chat and embedding models |
 | `POST` | `/api/settings/reembed` | Recompute stored embeddings after a model change |
@@ -65,6 +77,7 @@ The server listens on `127.0.0.1:3847` and serves the browser UI plus a local JS
 | `POST` | `/api/memories` | Add a memory |
 | `PATCH` | `/api/memories/:id` | Edit a memory |
 | `DELETE` | `/api/memories/:id` | Delete a memory |
+| `POST` | `/api/memories/:id/pin` | Pin or unpin a memory. Pass `{ "pinned": true }` or `{ "pinned": false }` |
 | `POST` | `/api/memories/:id/restore` | Restore a superseded memory |
 | `GET` | `/api/documents` | List documents |
 | `GET` | `/api/documents/:id` | Inspect a document and its chunks |
@@ -73,6 +86,10 @@ The server listens on `127.0.0.1:3847` and serves the browser UI plus a local JS
 | `GET` | `/api/graph` | Memory and document graph nodes and edges |
 | `POST` | `/api/conversations` | Create a chat |
 | `POST` | `/api/conversations/:id/select` | Switch the active chat |
+| `POST` | `/api/chats/:id/rename` | Rename a chat |
+| `POST` | `/api/chats/:id/pin` | Pin or unpin a chat |
+| `POST` | `/api/chats/:id/summarize` | Write or refresh a session summary for a chat |
+| `DELETE` | `/api/chats/:id` | Delete a chat |
 | `GET` | `/api/eval/latest` | Latest isolated eval report |
 | `POST` | `/api/eval/run` | Run the isolated eval harness |
 
@@ -123,6 +140,8 @@ Light (`Warm Minimalist`) and Dark (`Futuristic Tech`) themes both exist. Each s
 
 ![Interactive memory and document graph](docs/screenshots/mnemos-graph.png)
 
+![Encrypted chat search, a pinned chat, and a session summary with a pinned memory](docs/screenshots/mnemos-chat-search-pins.png)
+
 ## Quickstart
 
 Requirements:
@@ -153,6 +172,8 @@ npm run eval:retrieval
 ## Privacy
 
 - Memory text, tags, embeddings, document text, and chat contents are encrypted with AES-256-GCM.
+- Conversation search decrypts titles and messages in process memory. The chat FTS5 index lives only in memory and is not written into `mnemos.db`.
+- Session summaries and pin flags are stored with the encrypted conversation and memory records.
 - The durable store is `mnemos.db`. Hybrid FTS5 tables are created in memory and are not written into that encrypted file.
 - The 32-byte master key is protected with Windows DPAPI, scoped to the current Windows user. The key file is not stored in plaintext.
 - Live data stays in the local `data/` folder, which is gitignored.

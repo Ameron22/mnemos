@@ -289,9 +289,20 @@ function lifecycleAnchor(row) {
   return row.last_recalled_at || row.lastRecalledAt || row.updated_at || row.updatedAt || row.created_at || row.createdAt || null;
 }
 
-function effectiveImportance(row, nowMs) {
+function isPinnedFlag(value) {
+  return value === true || value === 1 || value === "1";
+}
+
+function rowPinned(row) {
+  if (!row) return false;
+  if (row.pinned != null) return isPinnedFlag(row.pinned);
+  return false;
+}
+
+function computeEffectiveImportance(row, nowMs) {
   const base = row.base_importance != null ? row.base_importance : row.baseImportance != null ? row.baseImportance : row.importance;
   const boosted = boostedImportance(base, row.recall_count != null ? row.recall_count : row.recallCount);
+  if (rowPinned(row)) return round4(clamp(boosted, 0, 1));
   if (boosted <= IMPORTANCE_FLOOR) return round4(boosted);
   const then = Date.parse(lifecycleAnchor(row) || "");
   const ageDays = Number.isFinite(then) ? Math.max(0, ((nowMs || Date.now()) - then) / 86400000) : 0;
@@ -300,7 +311,20 @@ function effectiveImportance(row, nowMs) {
   return round4(clamp(decayed, IMPORTANCE_FLOOR, 1));
 }
 
-function lifecycleIndicator(baseImportance, boosted, effective) {
+function effectiveImportance(row, nowMs) {
+  return computeEffectiveImportance(row, nowMs);
+}
+
+function lifecycleReason(memory) {
+  if (memory && (memory.pinned || memory.lifecycle === "pinned")) return "pinned · no decay";
+  const stateName = (memory && memory.lifecycle) || "stable";
+  if (stateName === "boosted") return "boosted by recall";
+  if (stateName === "decayed") return "decayed over time";
+  return "stable";
+}
+
+function lifecycleIndicator(baseImportance, boosted, effective, pinned) {
+  if (pinned) return "pinned";
   const base = Number(baseImportance) || 0;
   if (effective > base + 0.005) return "boosted";
   if (effective < base - 0.005) return "decayed";
@@ -338,11 +362,13 @@ function publicMemory(row, includeVector, nowMs) {
   );
   const recallCount = Math.max(0, Math.floor(Number(row.recall_count) || 0));
   const boosted = boostedImportance(baseImportance, recallCount);
+  const pinned = rowPinned(row);
   const effective = effectiveImportance(
     {
       ...row,
       base_importance: baseImportance,
       recall_count: recallCount,
+      pinned,
     },
     nowMs || Date.now()
   );
@@ -359,7 +385,9 @@ function publicMemory(row, includeVector, nowMs) {
     effectiveImportance: effective,
     recallCount,
     lastRecalledAt: row.last_recalled_at || null,
-    lifecycle: lifecycleIndicator(baseImportance, boosted, effective),
+    pinned,
+    lifecycle: lifecycleIndicator(baseImportance, boosted, effective, pinned),
+    lifecycleReason: pinned ? "pinned · no decay" : lifecycleReason({ lifecycle: lifecycleIndicator(baseImportance, boosted, effective, pinned) }),
     embedding: {
       stored: Boolean(embedding && embedding.length),
       dimensions: embedding ? embedding.length : Number(row.embedding_dim) || 0,
@@ -414,7 +442,8 @@ function openMemoryStore(dbPath, options) {
       status TEXT NOT NULL DEFAULT 'active',
       superseded_by TEXT,
       superseded_at TEXT,
-      supersede_reason TEXT
+      supersede_reason TEXT,
+      pinned INTEGER NOT NULL DEFAULT 0
     );
   `);
 
@@ -454,8 +483,17 @@ function openMemoryStore(dbPath, options) {
     db.exec("UPDATE memories SET status = 'active' WHERE status IS NULL OR status = ''");
   }
 
+  function migratePinned() {
+    const columns = new Set(columnNames());
+    if (!columns.has("pinned")) {
+      db.exec("ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0");
+    }
+    db.exec("UPDATE memories SET pinned = 0 WHERE pinned IS NULL");
+  }
+
   migrateLifecycle();
   migrateContradiction();
+  migratePinned();
 
   const statements = {
     getMeta: db.prepare("SELECT value FROM meta WHERE key = ?"),
@@ -471,8 +509,8 @@ function openMemoryStore(dbPath, options) {
     insert: db.prepare(`
       INSERT INTO memories (
         id, text, source, created_at, updated_at, tags, type, importance, embedding, embedding_dim, embedding_model,
-        recall_count, last_recalled_at, base_importance, status, superseded_by, superseded_at, supersede_reason
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        recall_count, last_recalled_at, base_importance, status, superseded_by, superseded_at, supersede_reason, pinned
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `),
     update: db.prepare(`
       UPDATE memories
@@ -491,6 +529,7 @@ function openMemoryStore(dbPath, options) {
       WHERE id = ?
     `),
     setReason: db.prepare("UPDATE memories SET supersede_reason = ? WHERE id = ?"),
+    setPinned: db.prepare("UPDATE memories SET pinned = ? WHERE id = ?"),
     recordRecall: db.prepare(`
       UPDATE memories
       SET recall_count = ?, last_recalled_at = ?
@@ -727,7 +766,8 @@ function openMemoryStore(dbPath, options) {
       record.supersededAt || record.superseded_at || null,
       record.supersedeReason || record.supersede_reason
         ? encryptText(record.supersedeReason || record.supersede_reason)
-        : null
+        : null,
+      record.pinned ? 1 : 0
     );
     lexicalIndex.upsertMemory({
       id: record.id,
@@ -805,6 +845,14 @@ function openMemoryStore(dbPath, options) {
     if (!existing) return null;
     statements.restore.run(id);
     lexicalIndex.setMemoryStatus(id, "active");
+    return getPublic(id);
+  }
+
+  function setPinned(id, pinned) {
+    const existing = statements.get.get(id);
+    if (!existing) return null;
+    const next = pinned == null ? (rowPinned(existing) ? 0 : 1) : pinned ? 1 : 0;
+    statements.setPinned.run(next, id);
     return getPublic(id);
   }
 
@@ -936,6 +984,7 @@ function openMemoryStore(dbPath, options) {
         recallCount: published.recallCount,
         lastRecalledAt: published.lastRecalledAt,
         lifecycle: published.lifecycle,
+        pinned: published.pinned,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
         similarity: round4(similarity),
@@ -1077,6 +1126,8 @@ function openMemoryStore(dbPath, options) {
     similarActive,
     markSuperseded,
     restoreMemory,
+    setPinned,
+    migratePinned,
     listRows,
     listRawRows,
     migrateEncryption,
@@ -1125,6 +1176,7 @@ function buildMemoryRecord(input, embedding, embeddingModel) {
     supersededBy: input.supersededBy || input.superseded_by || null,
     supersededAt: input.supersededAt || input.superseded_at || null,
     supersedeReason: input.supersedeReason || input.supersede_reason || null,
+    pinned: Boolean(input.pinned),
   };
 }
 
@@ -1158,7 +1210,10 @@ module.exports = {
   recencyScore,
   boostedImportance,
   effectiveImportance,
+  computeEffectiveImportance,
   lifecycleIndicator,
+  lifecycleReason,
+  isPinnedFlag,
   publicMemory,
   isActiveRow,
   openMemoryStore,

@@ -235,6 +235,14 @@ function openLexicalIndex() {
       body,
       tokenize = 'unicode61 remove_diacritics 2'
     );
+    CREATE VIRTUAL TABLE chats_fts USING fts5(
+      conversation_id UNINDEXED,
+      message_id UNINDEXED,
+      role UNINDEXED,
+      title UNINDEXED,
+      body,
+      tokenize = 'unicode61 remove_diacritics 2'
+    );
   `);
 
   const statements = {
@@ -247,6 +255,12 @@ function openLexicalIndex() {
     insertChunk: db.prepare("INSERT INTO chunks_fts(chunk_id, document_id, body) VALUES (?, ?, ?)"),
     clearChunks: db.prepare("DELETE FROM chunks_fts"),
     countChunks: db.prepare("SELECT COUNT(*) AS n FROM chunks_fts"),
+    deleteConversation: db.prepare("DELETE FROM chats_fts WHERE conversation_id = ?"),
+    insertChatRow: db.prepare(
+      "INSERT INTO chats_fts(conversation_id, message_id, role, title, body) VALUES (?, ?, ?, ?, ?)"
+    ),
+    clearChats: db.prepare("DELETE FROM chats_fts"),
+    countChats: db.prepare("SELECT COUNT(*) AS n FROM chats_fts"),
   };
 
   function memoryBody(record) {
@@ -304,9 +318,99 @@ function openLexicalIndex() {
     statements.clearChunks.run();
   }
 
+  function conversationTitle(record) {
+    const title = String((record && record.title) || "").trim();
+    return title || "New chat";
+  }
+
+  function upsertConversation(record) {
+    if (!record || !record.id) return;
+    statements.deleteConversation.run(record.id);
+    const title = conversationTitle(record);
+    statements.insertChatRow.run(record.id, "", "title", title, title);
+    const messages = Array.isArray(record.messages) ? record.messages : [];
+    for (const message of messages) {
+      const content = String((message && message.content) || "").trim();
+      if (!content) continue;
+      const role = message && message.role === "assistant" ? "assistant" : "user";
+      statements.insertChatRow.run(record.id, (message && message.id) || "", role, title, content);
+    }
+  }
+
+  function removeConversation(id) {
+    if (!id) return;
+    statements.deleteConversation.run(id);
+  }
+
+  function clearConversations() {
+    statements.clearChats.run();
+  }
+
+  function hydrateConversations(rows) {
+    clearConversations();
+    for (const row of rows || []) {
+      upsertConversation(row);
+    }
+  }
+
+  function conversationSnippet(body, query) {
+    const text = String(body || "").replace(/\s+/g, " ").trim();
+    if (!text) return "";
+    const tokens = rawTokens(query);
+    const lower = text.toLowerCase();
+    let index = -1;
+    for (const token of tokens) {
+      const found = lower.indexOf(token);
+      if (found >= 0 && (index < 0 || found < index)) index = found;
+    }
+    const start = index < 0 ? 0 : Math.max(0, index - 36);
+    const end = Math.min(text.length, (index < 0 ? 0 : index) + 96);
+    return (start > 0 ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "");
+  }
+
+  function searchConversations(query, options) {
+    const match = sanitizeFtsQuery(query);
+    if (!match) return [];
+    const limit = (options && options.limit) || 24;
+    let rows = [];
+    try {
+      rows = db
+        .prepare(
+          "SELECT conversation_id AS id, message_id AS messageId, role, title, body, bm25(chats_fts) AS bm25 FROM chats_fts WHERE chats_fts MATCH ? ORDER BY bm25(chats_fts) ASC"
+        )
+        .all(match);
+    } catch (err) {
+      return [];
+    }
+    const best = new Map();
+    for (const row of rows) {
+      if (!row || !row.id) continue;
+      const previous = best.get(row.id);
+      if (previous && previous.bm25 <= Number(row.bm25)) continue;
+      best.set(row.id, {
+        id: row.id,
+        title: row.title || "New chat",
+        messageId: row.messageId || null,
+        role: row.role || "user",
+        snippet: conversationSnippet(row.body, query),
+        bm25: Number(row.bm25),
+        score: lexicalScoreFromBm25(row.bm25),
+      });
+    }
+    return Array.from(best.values())
+      .sort((a, b) => a.bm25 - b.bm25 || String(a.id).localeCompare(String(b.id)))
+      .slice(0, limit)
+      .map((item, index) => ({ ...item, rank: index + 1 }));
+  }
+
+  function conversationIndexCount() {
+    return Number(statements.countChats.get().n || 0);
+  }
+
   function clearAll() {
     clearMemories();
     clearChunks();
+    clearConversations();
   }
 
   function hydrateMemories(rows) {
@@ -416,13 +520,19 @@ function openLexicalIndex() {
     removeDocument,
     hydrateMemories,
     hydrateChunks,
+    hydrateConversations,
     searchMemories,
     searchChunks,
+    searchConversations,
+    upsertConversation,
+    removeConversation,
     clearMemories,
     clearChunks,
+    clearConversations,
     clearAll,
     memoryCount,
     chunkCount,
+    conversationIndexCount,
     activeMemoryIds,
     close() {
       db.close();

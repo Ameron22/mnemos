@@ -389,6 +389,7 @@ body {
 .memory-inspect,
 .memory-delete,
 .memory-restore,
+.memory-pin,
 .danger,
 .attach-control {
   border: 1px solid var(--border);
@@ -486,6 +487,116 @@ body {
   color: var(--text-primary);
 }
 
+.chat-search {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.chat-search input {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-primary);
+  background: var(--surface);
+}
+
+.chat-search input:focus {
+  outline: none;
+  box-shadow: var(--focus);
+}
+
+.conversation-row {
+  position: relative;
+  display: block;
+}
+
+.conversation-list .conversation-open {
+  width: 100%;
+  padding-right: 34px;
+}
+
+.conversation-list .chat-pin {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.conversation-row:hover .chat-pin,
+.conversation-row:focus-within .chat-pin,
+.conversation-row.pinned .chat-pin {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.conversation-list .chat-pin:hover {
+  background: var(--surface-hover);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+
+.conversation-list .chat-pin.active {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 14%, var(--surface));
+  border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+}
+
+.pin-icon {
+  display: block;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+
+.pin-icon.filled {
+  color: inherit;
+}
+
+.conversation-open {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.conversation-title {
+  display: block;
+}
+
+.conversation-snippet {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.conversation-row.pinned .conversation-open {
+  border-color: color-mix(in srgb, var(--primary) 28%, var(--border));
+}
+
 .chat {
   display: flex;
   flex-direction: column;
@@ -500,6 +611,38 @@ body {
   align-items: baseline;
   border-bottom: 1px solid var(--border);
   background: linear-gradient(180deg, color-mix(in srgb, var(--primary) 6%, var(--background)), var(--background));
+}
+
+.chat-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.summarize-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.session-summary {
+  margin: 12px 24px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.session-summary summary {
+  cursor: pointer;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.session-summary p {
+  margin: 8px 0 0;
+  color: var(--text-secondary);
+  line-height: 1.45;
 }
 
 .status {
@@ -702,6 +845,21 @@ body {
   border: 1px solid var(--border);
 }
 
+.pinned-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+}
+
+.pinned-badge .pin-icon {
+  width: 11px;
+  height: 11px;
+  flex-basis: 11px;
+}
+
 .superseded-ref {
   font-style: italic;
 }
@@ -734,9 +892,55 @@ body {
 
 .memory-inspect,
 .memory-delete,
-.memory-restore {
+.memory-restore,
+.memory-pin {
   padding: 4px 8px;
   font-size: 12px;
+}
+
+.memory-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-secondary);
+}
+
+.memory-pin:hover {
+  background: var(--surface-hover);
+}
+
+.memory-pin.active {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+}
+
+.graph-pin-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.graph-pin-value.active {
+  color: var(--primary);
+}
+
+[data-theme="dark"] .conversation-list .chat-pin {
+  color: var(--text-secondary);
+}
+
+[data-theme="dark"] .conversation-list .chat-pin.active,
+[data-theme="dark"] .memory-pin.active,
+[data-theme="dark"] .pinned-badge,
+[data-theme="dark"] .graph-pin-value.active {
+  color: var(--primary);
+}
+
+[data-theme="light"] .conversation-list .chat-pin.active,
+[data-theme="light"] .memory-pin.active,
+[data-theme="light"] .pinned-badge,
+[data-theme="light"] .graph-pin-value.active {
+  color: var(--primary);
 }
 
 .memory-delete {

@@ -90,6 +90,23 @@ function loadInjectedEmbedder() {
 
 const injectedEmbedder = loadInjectedEmbedder();
 
+function loadInjectedSummarizer() {
+  const handlerPath = process.env.MNEMOS_SUMMARIZE_HANDLER;
+  if (!handlerPath) return null;
+  const resolved = path.isAbsolute(handlerPath) ? handlerPath : path.resolve(ROOT, handlerPath);
+  const loaded = require(resolved);
+  const handler = typeof loaded === "function" ? loaded : loaded && (loaded.summarize || loaded.summarizeChat || loaded.default);
+  if (typeof handler !== "function") {
+    throw new Error("MNEMOS_SUMMARIZE_HANDLER must export a summarize function.");
+  }
+  return handler;
+}
+
+const injectedSummarizer = loadInjectedSummarizer();
+const SUMMARY_MESSAGE_THRESHOLD = 6;
+const SUMMARY_EXCHANGE_THRESHOLD = 3;
+const SUMMARY_SOURCE_PREFIX = "session-summary:";
+
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -234,6 +251,7 @@ function decryptConversation(conversation) {
   return {
     ...conversation,
     title: conversation.title ? cryptoStore.decryptString(conversation.title) : conversation.title,
+    summary: conversation.summary ? cryptoStore.decryptString(conversation.summary) : conversation.summary,
     messages: Array.isArray(conversation.messages) ? conversation.messages.map(decryptMessage) : [],
   };
 }
@@ -243,6 +261,7 @@ function encryptConversation(conversation) {
   return {
     ...conversation,
     title: conversation.title ? cryptoStore.encryptString(conversation.title) : conversation.title,
+    summary: conversation.summary ? cryptoStore.encryptString(conversation.summary) : conversation.summary,
     messages: Array.isArray(conversation.messages) ? conversation.messages.map(encryptMessage) : [],
   };
 }
@@ -250,6 +269,7 @@ function encryptConversation(conversation) {
 function conversationNeedsEncryption(conversation) {
   if (!conversation) return false;
   if (conversation.title && !cryptoStore.isEncryptedString(conversation.title)) return true;
+  if (conversation.summary && !cryptoStore.isEncryptedString(conversation.summary)) return true;
   for (const message of conversation.messages || []) {
     if (message && message.content && !cryptoStore.isEncryptedString(message.content)) return true;
     if (message && Array.isArray(message.usedMemories)) {
@@ -1096,6 +1116,42 @@ function getConversation(id) {
   return store.conversations.find((item) => item.id === id) || null;
 }
 
+function conversationPinned(conversation) {
+  return Boolean(conversation && (conversation.pinned === true || conversation.pinned === 1 || conversation.pinned === "1"));
+}
+
+function orderedConversations() {
+  const pinned = [];
+  const rest = [];
+  for (const conversation of store.conversations) {
+    if (conversationPinned(conversation)) pinned.push(conversation);
+    else rest.push(conversation);
+  }
+  return pinned.concat(rest);
+}
+
+function chatIndex() {
+  return memoryStore && memoryStore.lexicalIndex ? memoryStore.lexicalIndex : null;
+}
+
+function syncConversationIndex(conversation) {
+  const index = chatIndex();
+  if (!index || !conversation) return;
+  index.upsertConversation(conversation);
+}
+
+function removeConversationIndex(id) {
+  const index = chatIndex();
+  if (!index || !id) return;
+  index.removeConversation(id);
+}
+
+function hydrateConversationIndex() {
+  const index = chatIndex();
+  if (!index) return;
+  index.hydrateConversations(store.conversations);
+}
+
 function ensureActiveConversation() {
   let conversation = store.activeConversationId ? getConversation(store.activeConversationId) : null;
   if (!conversation) {
@@ -1105,9 +1161,11 @@ function ensureActiveConversation() {
       createdAt: nowIso(),
       updatedAt: nowIso(),
       messages: [],
+      pinned: false,
     };
     store.conversations.unshift(conversation);
     store.activeConversationId = conversation.id;
+    syncConversationIndex(conversation);
   }
   return conversation;
 }
@@ -1119,13 +1177,22 @@ function conversationSummary(conversation) {
     createdAt: conversation.createdAt,
     updatedAt: conversation.updatedAt,
     messageCount: conversation.messages.length,
+    pinned: conversationPinned(conversation),
+    summary: conversation.summary || null,
+    summarized_at: conversation.summarized_at || conversation.summarizedAt || null,
+    summarizedAt: conversation.summarized_at || conversation.summarizedAt || null,
+    summarized_message_count:
+      conversation.summarized_message_count != null
+        ? conversation.summarized_message_count
+        : conversation.summarizedMessageCount || 0,
+    summaryMemoryId: conversation.summaryMemoryId || null,
   };
 }
 
 function publicState() {
   const conversation = ensureActiveConversation();
   return {
-    conversations: store.conversations.map(conversationSummary),
+    conversations: orderedConversations().map(conversationSummary),
     activeConversationId: conversation.id,
     messages: conversation.messages,
     memories: memoryStore.listPublic(),
@@ -1558,7 +1625,7 @@ async function handleChat(body) {
     : text;
 
   const conversationId = (body && body.conversationId) || store.activeConversationId;
-  return withStore(async () => {
+  const result = await withStore(async () => {
     let conversation = conversationId ? getConversation(conversationId) : null;
     if (!conversation) conversation = ensureActiveConversation();
     store.activeConversationId = conversation.id;
@@ -1574,6 +1641,7 @@ async function handleChat(body) {
       conversation.title = titleFromMessage(attached ? extracted.filename : text);
     }
     conversation.updatedAt = nowIso();
+    syncConversationIndex(conversation);
 
     const factSource = typed;
     let addedMemories = [];
@@ -1683,6 +1751,7 @@ async function handleChat(body) {
       conversation.messages.push(assistantMessage);
       conversation.updatedAt = nowIso();
       pendingDocumentRead = null;
+      syncConversationIndex(conversation);
 
       return {
         conversationId: conversation.id,
@@ -1697,26 +1766,213 @@ async function handleChat(body) {
         memories_superseded: memoriesSuperseded,
         usedMemories,
         usedCitations: citations,
-        conversations: store.conversations.map(conversationSummary),
+        conversations: listedChats(),
       };
     } catch (err) {
       pendingDocumentRead = null;
       conversation.updatedAt = nowIso();
+      syncConversationIndex(conversation);
       saveStore(store);
       throw err;
     }
   });
+  scheduleAutoSummary(result && result.conversationId);
+  return result;
 }
 
 function publicChatSummary(conversation) {
   return {
-    id: conversation.id,
-    title: conversation.title,
-    createdAt: conversation.createdAt,
-    updatedAt: conversation.updatedAt,
-    messageCount: conversation.messages.length,
+    ...conversationSummary(conversation),
     messages: conversation.messages,
   };
+}
+
+function listedChats() {
+  return orderedConversations().map(conversationSummary);
+}
+
+function searchChats(query) {
+  const index = chatIndex();
+  if (!index) return [];
+  const hits = index.searchConversations(query, { limit: 24 });
+  return hits
+    .map((hit) => {
+      const conversation = getConversation(hit.id);
+      if (!conversation) return null;
+      return {
+        ...conversationSummary(conversation),
+        snippet: hit.snippet,
+        role: hit.role,
+        score: hit.score,
+        bm25: hit.bm25,
+        rank: hit.rank,
+        messageId: hit.messageId,
+      };
+    })
+    .filter(Boolean);
+}
+
+function shouldAutoSummarize(conversation) {
+  const count = Array.isArray(conversation && conversation.messages) ? conversation.messages.length : 0;
+  if (count < SUMMARY_MESSAGE_THRESHOLD) return false;
+  const last = Math.max(
+    0,
+    Math.floor(Number(conversation.summarized_message_count || conversation.summarizedMessageCount) || 0)
+  );
+  if (!conversation.summary) return true;
+  const newMessages = count - last;
+  return newMessages >= SUMMARY_EXCHANGE_THRESHOLD * 2;
+}
+
+function findSummaryMemory(conversation) {
+  if (!conversation) return null;
+  if (conversation.summaryMemoryId) {
+    const existing = memoryStore.getPublic(conversation.summaryMemoryId);
+    if (existing) return existing;
+  }
+  const source = SUMMARY_SOURCE_PREFIX + conversation.id;
+  return memoryStore.listPublic({ includeSuperseded: true }).find((memory) => memory.source === source) || null;
+}
+
+async function generateChatSummary(conversation) {
+  if (injectedSummarizer) {
+    const result = await injectedSummarizer({
+      id: conversation.id,
+      title: conversation.title,
+      messages: conversation.messages,
+    });
+    const text = result && typeof result === "object" ? result.summary || result.text : result;
+    const summary = String(text || "").trim();
+    if (!summary) throw new Error("The summarizer returned an empty summary.");
+    return summary;
+  }
+  const transcript = (conversation.messages || [])
+    .map((message) => (message.role === "assistant" ? "Mnemos" : "User") + ": " + (message.content || ""))
+    .join("\n");
+  const result = await ollamaFetch("/api/chat", {
+    method: "POST",
+    timeoutMs: 180000,
+    body: {
+      model: DEFAULT_CHAT_MODEL,
+      stream: false,
+      options: {
+        temperature: 0.2,
+        num_ctx: 8192,
+        num_predict: 280,
+      },
+      messages: [
+        {
+          role: "system",
+          content:
+            "You are Mnemos, a local assistant. Write a concise session summary of this chat. " +
+            "Keep names, decisions, and durable facts. Do not add details that were not said.",
+        },
+        {
+          role: "user",
+          content: "Title: " + (conversation.title || "New chat") + "\n\n" + transcript,
+        },
+      ],
+    },
+  });
+  if (!result.ok) {
+    const detail = (result.json && (result.json.error || result.json.message)) || result.text || "HTTP " + result.status;
+    const error = new Error(String(detail));
+    error.status = result.status;
+    throw error;
+  }
+  const content = result.json && result.json.message && result.json.message.content;
+  const summary = String(content || "").trim();
+  if (!summary) throw new Error("Ollama returned an empty summary.");
+  return summary;
+}
+
+async function upsertSummaryMemory(conversation, summary) {
+  const text = "Session summary: " + summary;
+  const source = SUMMARY_SOURCE_PREFIX + conversation.id;
+  const existing = findSummaryMemory(conversation);
+  const vector = await embedDocument(text);
+  if (existing) {
+    const updated = memoryStore.updateRow(existing.id, {
+      text,
+      source,
+      updatedAt: nowIso(),
+      tags: extractTags(text),
+      type: "episodic",
+      importance: existing.baseImportance != null ? existing.baseImportance : existing.importance,
+      baseImportance: existing.baseImportance != null ? existing.baseImportance : existing.importance,
+      recallCount: existing.recallCount,
+      lastRecalledAt: existing.lastRecalledAt,
+      embeddingBlob: encodeEmbedding(vector),
+      embeddingDim: vector.length,
+      embeddingModel: embeddingModelName(),
+    });
+    conversation.summaryMemoryId = updated.id;
+    return updated;
+  }
+  const created = memoryStore.insertMemory(
+    buildMemoryRecord(
+      {
+        text,
+        source,
+        type: "episodic",
+        importance: 0.48,
+        tags: extractTags(text),
+      },
+      vector,
+      embeddingModelName()
+    )
+  );
+  conversation.summaryMemoryId = created.id;
+  return created;
+}
+
+async function summarizeChat(id) {
+  await requireEmbeddingHealth();
+  const conversation = getConversation(id);
+  if (!conversation) {
+    const error = new Error("Conversation not found.");
+    error.status = 404;
+    throw error;
+  }
+  if (!conversation.messages.length) {
+    const error = new Error("This chat has no messages to summarize.");
+    error.status = 400;
+    throw error;
+  }
+  const summary = await generateChatSummary(conversation);
+  return withStore(async () => {
+    const current = getConversation(id);
+    if (!current) {
+      const error = new Error("Conversation not found.");
+      error.status = 404;
+      throw error;
+    }
+    current.summary = summary;
+    current.summarized_at = nowIso();
+    current.summarized_message_count = current.messages.length;
+    const memory = await upsertSummaryMemory(current, summary);
+    saveStore(store);
+    return {
+      chat: conversationSummary(current),
+      summary,
+      summarized_at: current.summarized_at,
+      summarized_message_count: current.summarized_message_count,
+      memory,
+      memories: memoryStore.listPublic(),
+      conversations: listedChats(),
+    };
+  });
+}
+
+function scheduleAutoSummary(conversationId) {
+  if (!conversationId) return;
+  setImmediate(() => {
+    const conversation = getConversation(conversationId);
+    if (!conversation || !shouldAutoSummarize(conversation)) return;
+    summarizeChat(conversationId).catch((err) => {
+      console.error("Auto-summary failed:", err && err.message ? err.message : err);
+    });
+  });
 }
 
 async function handleChatStream(body, req, res, signal, startSse) {
@@ -1738,7 +1994,7 @@ async function handleChatStream(body, req, res, signal, startSse) {
     : text;
 
   const conversationId = (body && body.conversationId) || store.activeConversationId;
-  return withStore(async () => {
+  const result = await withStore(async () => {
     let conversation = conversationId ? getConversation(conversationId) : null;
     if (!conversation) conversation = ensureActiveConversation();
     store.activeConversationId = conversation.id;
@@ -1754,6 +2010,7 @@ async function handleChatStream(body, req, res, signal, startSse) {
       conversation.title = titleFromMessage(attached ? extracted.filename : text);
     }
     conversation.updatedAt = nowIso();
+    syncConversationIndex(conversation);
 
     const factSource = typed;
     let addedMemories = [];
@@ -1894,6 +2151,7 @@ async function handleChatStream(body, req, res, signal, startSse) {
       conversation.messages.push(assistantMessage);
       conversation.updatedAt = nowIso();
       pendingDocumentRead = null;
+      syncConversationIndex(conversation);
       saveStore(store);
 
       const donePayload = {
@@ -1913,7 +2171,7 @@ async function handleChatStream(body, req, res, signal, startSse) {
         addedMemories,
         usedMemories,
         usedCitations: citations,
-        conversations: store.conversations.map(conversationSummary),
+        conversations: listedChats(),
       };
       await writeSse(res, "done", donePayload);
       if (!res.writableEnded) res.end();
@@ -1921,6 +2179,7 @@ async function handleChatStream(body, req, res, signal, startSse) {
     } catch (err) {
       pendingDocumentRead = null;
       conversation.updatedAt = nowIso();
+      syncConversationIndex(conversation);
       saveStore(store);
       if (isAbortError(err) || (signal && signal.aborted)) {
         if (!res.writableEnded && !res.destroyed) {
@@ -1935,6 +2194,8 @@ async function handleChatStream(body, req, res, signal, startSse) {
       throw err;
     }
   });
+  scheduleAutoSummary(result && result.conversationId);
+  return result;
 }
 
 async function handleChatStreamRequest(req, res) {
@@ -2092,6 +2353,8 @@ function buildExport() {
       recallCount: memory.recallCount,
       lastRecalledAt: memory.lastRecalledAt,
       lifecycle: memory.lifecycle,
+      lifecycleReason: memory.lifecycleReason,
+      pinned: Boolean(memory.pinned),
       source: memory.source,
       createdAt: memory.createdAt,
       updatedAt: memory.updatedAt,
@@ -2102,11 +2365,19 @@ function buildExport() {
       supersedeReason: memory.supersedeReason,
       supersedes: memory.supersedes,
     })),
-    conversations: store.conversations.map((conversation) => ({
+    conversations: orderedConversations().map((conversation) => ({
       id: conversation.id,
       title: conversation.title,
       createdAt: conversation.createdAt,
       updatedAt: conversation.updatedAt,
+      pinned: conversationPinned(conversation),
+      summary: conversation.summary || null,
+      summarized_at: conversation.summarized_at || conversation.summarizedAt || null,
+      summarized_message_count:
+        conversation.summarized_message_count != null
+          ? conversation.summarized_message_count
+          : conversation.summarizedMessageCount || 0,
+      summaryMemoryId: conversation.summaryMemoryId || null,
       messages: conversation.messages,
     })),
     documents: documentStore ? documentStore.listExport() : [],
@@ -2285,6 +2556,7 @@ async function importStore(body) {
       store.memories = [];
       store.activeConversationId = null;
       store.migratedToSqlite = true;
+      hydrateConversationIndex();
     }
     const memoryIds = existingIds(memoryStore.listRows(), (row) => row.id);
     const chatIds = existingIds(store.conversations, (item) => item.id);
@@ -2310,6 +2582,7 @@ async function importStore(body) {
             importance: memory.baseImportance != null ? memory.baseImportance : memory.importance,
             recallCount: memory.recallCount || memory.recall_count || 0,
             lastRecalledAt: memory.lastRecalledAt || memory.last_recalled_at || null,
+            pinned: Boolean(memory.pinned),
             status: memory.status || "active",
             supersededBy: memory.supersededBy || memory.superseded_by || null,
             supersededAt: memory.supersededAt || memory.superseded_at || null,
@@ -2333,6 +2606,14 @@ async function importStore(body) {
         title: conversation.title || "New chat",
         createdAt: conversation.createdAt || conversation.created_at || nowIso(),
         updatedAt: conversation.updatedAt || conversation.updated_at || conversation.createdAt || nowIso(),
+        pinned: Boolean(conversation.pinned),
+        summary: conversation.summary || null,
+        summarized_at: conversation.summarized_at || conversation.summarizedAt || null,
+        summarized_message_count:
+          conversation.summarized_message_count != null
+            ? conversation.summarized_message_count
+            : conversation.summarizedMessageCount || 0,
+        summaryMemoryId: conversation.summaryMemoryId || conversation.summary_memory_id || null,
         messages: Array.isArray(conversation.messages)
           ? conversation.messages.map((message) => ({
               ...message,
@@ -2396,12 +2677,13 @@ async function importStore(body) {
 
     memoryStore.lexicalIndex.hydrateMemories(memoryStore.listRows());
     if (documentStore) documentStore.hydrateLexicalChunks();
+    hydrateConversationIndex();
 
     return {
       ok: true,
       ...summary,
       memories: memoryStore.listPublic({ includeSuperseded: true }),
-      conversations: store.conversations.map(conversationSummary),
+      conversations: listedChats(),
       documents: documentStore.listPublic(),
       fts: {
         memories: memoryStore.lexicalIndex.memoryCount(),
@@ -2507,6 +2789,7 @@ async function wipeAll(body) {
     store.memories = [];
     store.activeConversationId = null;
     store.migratedToSqlite = true;
+    hydrateConversationIndex();
     return {
       wiped: true,
       memories: [],
@@ -2680,6 +2963,7 @@ function initStorage() {
   collapseDuplicateNameMemories(store);
   memoryStore = openMemoryStore(DB_PATH, { crypto: cryptoStore });
   documentStore = openDocumentStore(memoryStore, { crypto: cryptoStore });
+  hydrateConversationIndex();
   loadPersistedModels();
 }
 
@@ -2692,6 +2976,85 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && url.pathname === "/api/state") {
       sendJson(res, 200, publicState());
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/chats/search") {
+      const query = url.searchParams.get("q") || "";
+      sendJson(res, 200, { query, results: searchChats(query) });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/chats") {
+      sendJson(res, 200, { chats: listedChats(), conversations: listedChats() });
+      return;
+    }
+    if (req.method === "POST" && /^\/api\/chats\/[^/]+\/pin$/.test(url.pathname)) {
+      const id = decodeURIComponent(url.pathname.split("/")[3]);
+      const body = await readBody(req);
+      const result = await withStore(async () => {
+        const conversation = getConversation(id);
+        if (!conversation) {
+          const error = new Error("Conversation not found.");
+          error.status = 404;
+          throw error;
+        }
+        if (body && Object.prototype.hasOwnProperty.call(body, "pinned")) {
+          conversation.pinned = Boolean(body.pinned);
+        } else {
+          conversation.pinned = !conversationPinned(conversation);
+        }
+        conversation.updatedAt = nowIso();
+        syncConversationIndex(conversation);
+        return { chat: conversationSummary(conversation), conversations: listedChats() };
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+    if (req.method === "POST" && /^\/api\/chats\/[^/]+\/summarize$/.test(url.pathname)) {
+      const id = decodeURIComponent(url.pathname.split("/")[3]);
+      sendJson(res, 200, await summarizeChat(id));
+      return;
+    }
+    if (req.method === "POST" && /^\/api\/chats\/[^/]+\/rename$/.test(url.pathname)) {
+      const id = decodeURIComponent(url.pathname.split("/")[3]);
+      const body = await readBody(req);
+      const result = await withStore(async () => {
+        const conversation = getConversation(id);
+        if (!conversation) {
+          const error = new Error("Conversation not found.");
+          error.status = 404;
+          throw error;
+        }
+        const title = String((body && body.title) || "").trim();
+        if (!title) {
+          const error = new Error("Chat title is empty.");
+          error.status = 400;
+          throw error;
+        }
+        conversation.title = title;
+        conversation.updatedAt = nowIso();
+        syncConversationIndex(conversation);
+        return { chat: conversationSummary(conversation), conversations: listedChats() };
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+    if (req.method === "DELETE" && /^\/api\/chats\/[^/]+$/.test(url.pathname)) {
+      const id = decodeURIComponent(url.pathname.slice("/api/chats/".length));
+      const result = await withStore(async () => {
+        const index = store.conversations.findIndex((item) => item.id === id);
+        if (index < 0) {
+          const error = new Error("Conversation not found.");
+          error.status = 404;
+          throw error;
+        }
+        store.conversations.splice(index, 1);
+        removeConversationIndex(id);
+        if (store.activeConversationId === id) {
+          store.activeConversationId = store.conversations[0] ? store.conversations[0].id : null;
+        }
+        return { deleted: true, conversations: listedChats() };
+      });
+      sendJson(res, 200, result);
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/export") {
@@ -2791,6 +3154,23 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, { memories: memoryStore.listPublic({ includeSuperseded }) });
       return;
     }
+    if (req.method === "POST" && /^\/api\/memories\/[^/]+\/pin$/.test(url.pathname)) {
+      const id = decodeURIComponent(url.pathname.split("/")[3]);
+      const body = await readBody(req);
+      const result = await withStore(async () => {
+        const existing = memoryStore.getPublic(id);
+        if (!existing) {
+          const error = new Error("Memory not found.");
+          error.status = 404;
+          throw error;
+        }
+        const pinned = body && Object.prototype.hasOwnProperty.call(body, "pinned") ? Boolean(body.pinned) : null;
+        const memory = memoryStore.setPinned(id, pinned);
+        return { memory, memories: memoryStore.listPublic({ includeSuperseded: true }) };
+      });
+      sendJson(res, 200, result);
+      return;
+    }
     if (req.method === "POST" && /^\/api\/memories\/[^/]+\/restore$/.test(url.pathname)) {
       const id = decodeURIComponent(url.pathname.split("/")[3]);
       const result = await withStore(async () => {
@@ -2837,9 +3217,11 @@ const server = http.createServer(async (req, res) => {
           createdAt: nowIso(),
           updatedAt: nowIso(),
           messages: [],
+          pinned: false,
         };
         store.conversations.unshift(conversation);
         store.activeConversationId = conversation.id;
+        syncConversationIndex(conversation);
         return publicState();
       });
       sendJson(res, 200, created);

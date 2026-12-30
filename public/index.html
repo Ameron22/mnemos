@@ -58,6 +58,10 @@
           </button>
         </div>
         <button id="newChatBtn" class="primary" type="button">New chat</button>
+        <label class="chat-search" for="chatSearchInput">
+          Search chats
+          <input id="chatSearchInput" type="search" placeholder="Search chats" autocomplete="off" />
+        </label>
         <div class="section-label">Chats</div>
         <ul id="conversationList" class="conversation-list"></ul>
         <button
@@ -89,8 +93,15 @@
         <div id="banner" class="banner hidden" role="alert"></div>
         <header class="chat-header">
           <h2 id="chatTitle">New chat</h2>
-          <span id="statusText" class="status">Checking Ollama…</span>
+          <div class="chat-header-actions">
+            <button id="summarizeChatBtn" class="ghost summarize-btn" type="button">Summarize</button>
+            <span id="statusText" class="status">Checking Ollama…</span>
+          </div>
         </header>
+        <details id="sessionSummaryCard" class="session-summary hidden">
+          <summary>Session summary</summary>
+          <p id="sessionSummaryText"></p>
+        </details>
         <div id="messages" class="messages" aria-live="polite"></div>
         <form id="composer" class="composer">
           <textarea
@@ -131,6 +142,10 @@
           <label class="history-toggle" for="showHistoryToggle">
             <input id="showHistoryToggle" type="checkbox" />
             Show history / superseded
+          </label>
+          <label class="history-toggle" for="pinnedOnlyToggle">
+            <input id="pinnedOnlyToggle" type="checkbox" />
+            Pinned only
           </label>
         </div>
         <ul id="memoryList" class="memory-list"></ul>
